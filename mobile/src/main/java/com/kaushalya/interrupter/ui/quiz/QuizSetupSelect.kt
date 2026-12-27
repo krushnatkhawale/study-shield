@@ -82,3 +82,29 @@ fun studySessionSendOutcome(result: Result<Unit>): StudyUiState =
 /** Error text the parent should see on Quiz Setup, or null when the state is not an error. */
 fun quizSetupVisibleError(state: StudyUiState): String? =
     (state as? StudyUiState.Error)?.message
+
+/**
+ * The failure/send decision that [com.kaushalya.interrupter.ui.StudyViewModel.startStudySession]
+ * runs (FEAT-1793560481378).
+ *
+ * - No selected TV (and no manual IP): returns Error("No TV selected") and never calls [send].
+ * - No content: returns Error("No content selected") and never calls [send].
+ * - Otherwise calls [send] once with the target IP and content, and returns whatever state
+ *   that send ends in. When the TV cannot be reached, [send] reports the failure and the
+ *   returned state is the Error from [studySessionSendOutcome], never Success.
+ */
+suspend fun runStudySessionSend(
+    selectedTvIp: String?,
+    manualIp: String,
+    content: StudyContent?,
+    send: suspend (ip: String, content: StudyContent) -> StudyUiState
+): StudyUiState {
+    val ip = studySessionTargetIp(selectedTvIp, manualIp)
+    if (ip == null) {
+        return StudyUiState.Error("No TV selected")
+    }
+    if (content == null) {
+        return StudyUiState.Error("No content selected")
+    }
+    return send(ip, content)
+}

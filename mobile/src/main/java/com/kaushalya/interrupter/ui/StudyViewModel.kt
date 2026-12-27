@@ -101,66 +101,71 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startStudySession(contentOverride: StudyContent? = null) {
-        val ip = com.kaushalya.interrupter.ui.quiz.studySessionTargetIp(selectedTvIp, manualIp)
         val content = contentOverride ?: selectedContent
 
-        if (ip == null) {
-            _uiState.value = StudyUiState.Error("No TV selected")
-            return
-        }
-        
-        if (content == null) {
-            _uiState.value = StudyUiState.Error("No content selected")
-            return
-        }
-
+        // The no-TV / no-content checks and the send live in runStudySessionSend, so the
+        // failure path is one decision that unit tests can drive with a fake sender.
         viewModelScope.launch {
-            _uiState.value = StudyUiState.Loading
-            
-            // Attach the selected kid's quiz presentation config (Features 4/5 + threshold).
-            val sessionManager = SessionManager(getApplication())
-            val kidId = sessionManager.selectedKidId
-            val kidConfig = kidId?.let { sessionManager.getKidQuizConfig(it) } ?: KidQuizConfig()
-            // Resolve the kid's name so the TV can show it and echo it back with the result,
-            // rather than the mobile re-deriving it later (which can go stale on account switch).
-            val allKids = KidProfileRepository.getInstance(getApplication()).getAllKidsOnce()
-            val kid = com.kaushalya.interrupter.ui.quiz.resolveStudySessionKid(kidId, allKids)
-
-            val command = com.kaushalya.interrupter.ui.quiz.buildStudySessionCommand(
-                content = content,
-                sessionDuration = sessionDuration,
-                kidConfig = kidConfig,
-                kid = kid
-            )
-            val commandType = command.type
-
-            Log.d("StudyViewModel", "Sending command: type=$commandType, questionsCount=${content.questions?.size ?: 0}")
-
-            // SS-EXP-08: remember last session context for one-tap replay
-            lastContent = content
-            lastKidId = kidId
-
-            // Remember the TV this family uses, so the greeting-language picker can verify it.
-            sessionManager.lastTvIp = ip
-
-            if (isScheduled && contentOverride == null) {
-                scheduleSession(ip, command, content)
-            } else {
-                // Quick real-world check: if the greeting language is not default English, ask the
-                // TV what it can actually speak, and let the parent fall back to English if not.
-                val isQuiz = command.type == "MCQ" || command.type == "FITB"
-                val greeting = command.greetingLanguage
-                if (isQuiz && greeting != null && greeting != "en") {
-                    val probe = repository.probeTtsLanguages(ip)
-                    val supported = probe.getOrNull()
-                    if (probe.isSuccess && supported != null && greeting !in supported) {
-                        _uiState.value = StudyUiState.ConfirmGreetingFallback(ip, command, content, contentOverride)
-                        return@launch
-                    }
-                }
-                performSend(ip, command, content, contentOverride)
+            _uiState.value = com.kaushalya.interrupter.ui.quiz.runStudySessionSend(
+                selectedTvIp = selectedTvIp,
+                manualIp = manualIp,
+                content = content
+            ) { ip, content ->
+                sendStartedStudySession(ip, content, contentOverride)
             }
         }
+    }
+
+    /** Builds and delivers the command once a TV and content are known. Returns the resulting state. */
+    private suspend fun sendStartedStudySession(
+        ip: String,
+        content: StudyContent,
+        contentOverride: StudyContent?
+    ): StudyUiState {
+        _uiState.value = StudyUiState.Loading
+
+        // Attach the selected kid's quiz presentation config (Features 4/5 + threshold).
+        val sessionManager = SessionManager(getApplication())
+        val kidId = sessionManager.selectedKidId
+        val kidConfig = kidId?.let { sessionManager.getKidQuizConfig(it) } ?: KidQuizConfig()
+        // Resolve the kid's name so the TV can show it and echo it back with the result,
+        // rather than the mobile re-deriving it later (which can go stale on account switch).
+        val allKids = KidProfileRepository.getInstance(getApplication()).getAllKidsOnce()
+        val kid = com.kaushalya.interrupter.ui.quiz.resolveStudySessionKid(kidId, allKids)
+
+        val command = com.kaushalya.interrupter.ui.quiz.buildStudySessionCommand(
+            content = content,
+            sessionDuration = sessionDuration,
+            kidConfig = kidConfig,
+            kid = kid
+        )
+        val commandType = command.type
+
+        Log.d("StudyViewModel", "Sending command: type=$commandType, questionsCount=${content.questions?.size ?: 0}")
+
+        // SS-EXP-08: remember last session context for one-tap replay
+        lastContent = content
+        lastKidId = kidId
+
+        // Remember the TV this family uses, so the greeting-language picker can verify it.
+        sessionManager.lastTvIp = ip
+
+        if (isScheduled && contentOverride == null) {
+            scheduleSession(ip, command, content)
+            return _uiState.value
+        }
+        // Quick real-world check: if the greeting language is not default English, ask the
+        // TV what it can actually speak, and let the parent fall back to English if not.
+        val isQuiz = command.type == "MCQ" || command.type == "FITB"
+        val greeting = command.greetingLanguage
+        if (isQuiz && greeting != null && greeting != "en") {
+            val probe = repository.probeTtsLanguages(ip)
+            val supported = probe.getOrNull()
+            if (probe.isSuccess && supported != null && greeting !in supported) {
+                return StudyUiState.ConfirmGreetingFallback(ip, command, content, contentOverride)
+            }
+        }
+        return performSend(ip, command, content, contentOverride)
     }
 
     /** Proceed after the greeting-language fallback confirmation: English (or as-is). */
@@ -172,7 +177,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun performSend(ip: String, command: InterruptionCommand, content: StudyContent, contentOverride: StudyContent?) {
+    private suspend fun performSend(ip: String, command: InterruptionCommand, content: StudyContent, contentOverride: StudyContent?): StudyUiState {
         val result = repository.sendCommand(ip, command)
         if (com.kaushalya.interrupter.ui.quiz.studySessionSendOutcome(result) is StudyUiState.Success) {
             saveToHistory(ip)
@@ -191,6 +196,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _uiState.value = com.kaushalya.interrupter.ui.quiz.studySessionSendOutcome(result)
         }
+        return _uiState.value
     }
 
     private fun saveToHistory(ip: String) {
