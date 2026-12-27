@@ -21,6 +21,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Run unit tests
+        id: tests
         run: ./gradlew testDebugUnitTest --continue
       - name: Coverage report (JaCoCo)
         if: always()
@@ -37,3 +38,69 @@ jobs:
         with:
           name: junit-results
           path: '**/build/test-results/**/*.xml'
+
+  coverage:
+    name: Coverage does not decrease
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Measure coverage for this pull request
+        id: head
+        continue-on-error: true
+        run: ./gradlew testDebugUnitTest jacocoTestReport --continue
+      - name: Collect coverage for this pull request
+        if: always()
+        run: python3 .github/coverage/coverage_report.py collect --root . --out "$RUNNER_TEMP/head-coverage.json" --tests-outcome "${{ steps.head.outcome }}"
+      - name: Measure coverage for the base branch
+        id: base
+        continue-on-error: true
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "${{ github.event.pull_request.base.sha }}"
+          cd "$RUNNER_TEMP/base"
+          "$GITHUB_WORKSPACE/gradlew" testDebugUnitTest jacocoTestReport --continue
+      - name: Collect coverage for the base branch
+        if: always()
+        continue-on-error: true
+        run: python3 .github/coverage/coverage_report.py collect --root "$RUNNER_TEMP/base" --out "$RUNNER_TEMP/base-coverage.json" --tests-outcome "${{ steps.base.outcome }}"
+      - name: Compare coverage with the base branch
+        id: compare
+        if: always()
+        run: |
+          python3 .github/coverage/coverage_report.py compare \
+            --head "$RUNNER_TEMP/head-coverage.json" \
+            --base "$RUNNER_TEMP/base-coverage.json" \
+            --base-ref "${{ github.event.pull_request.base.sha }}" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --comment-out "$RUNNER_TEMP/coverage-comment.md"
+      - name: Comment coverage on the pull request
+        if: always() && steps.compare.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/coverage-comment.md" ]; then
+            echo "No coverage summary was produced."
+            exit 0
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- studyshield-coverage -->")) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$RUNNER_TEMP/coverage-comment.md" > /dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@"$RUNNER_TEMP/coverage-comment.md" > /dev/null
+          fi
