@@ -17,7 +17,6 @@ import com.kaushalya.interrupter.data.ProfileParent
 import com.kaushalya.interrupter.data.ProfileTv
 import com.kaushalya.interrupter.data.QuizResultRepository
 import com.kaushalya.interrupter.data.SessionManager
-import com.kaushalya.interrupter.data.TrialContentDownloader
 import com.kaushalya.interrupter.data.UnauthorizedException
 import com.kaushalya.interrupter.data.ToastHelper
 import com.kaushalya.interrupter.network.RetrofitClient
@@ -68,12 +67,9 @@ class AuthViewModel(
     private val kidProfileRepository = KidProfileRepository.getInstance(context)
     private val appContext: Context = context.applicationContext
 
-    /** Seeds the Trial question bank on the backend (fire-and-forget) after ensuring a default kid. */
-    private fun syncTrialContent() {
-        viewModelScope.launch {
-            TrialContentDownloader.ensureTrialContent(appContext)
-        }
-    }
+    // FEAT-1793562293589: signing in, signing up, restoring a session, picking a parent, and the
+    // guest paths no longer seed the Trial question bank (POST /api/v1/questions/load). The
+    // backend already holds the curated bank, and question writes are admin-only.
     private val quizResultRepository = QuizResultRepository.getInstance(context)
     @Volatile
     private var offlineRetryActive = false
@@ -107,12 +103,10 @@ class AuthViewModel(
                     Log.d(TAG, "checkExistingSession: server rejected session, but trusting local session for now (offline/retry)")
                     _authState.value = AuthState.Success(sessionManager.sessionId!!)
                     kidProfileRepository.ensureDefaultKid()
-                    syncTrialContent()
                 } else {
                     Log.d(TAG, "checkExistingSession: session valid, navigating to home")
                     _authState.value = AuthState.Success(sessionManager.sessionId!!)
                     kidProfileRepository.ensureDefaultKid()
-                    syncTrialContent()
                 }
             } else {
                 val cause = result.exceptionOrNull()
@@ -120,7 +114,6 @@ class AuthViewModel(
                     Log.d(TAG, "checkExistingSession: server rejected stored session (401), but trusting local session for now (offline/retry)")
                     _authState.value = AuthState.Success(sessionManager.sessionId!!)
                     kidProfileRepository.ensureDefaultKid()
-                    syncTrialContent()
                     _isCheckingSession.value = false
                     return@launch
                 }
@@ -128,7 +121,6 @@ class AuthViewModel(
                 enterOfflineMode()
                 _authState.value = AuthState.Success(sessionManager.sessionId!!)
                 kidProfileRepository.ensureDefaultKid()
-                syncTrialContent()
             }
             _isCheckingSession.value = false
         }
@@ -181,7 +173,7 @@ class AuthViewModel(
         enterOfflineMode()
         _isCheckingSession.value = false
         _authState.value = AuthState.Success(sessionManager.sessionId!!)
-        viewModelScope.launch { kidProfileRepository.ensureDefaultKid(); syncTrialContent() }
+        viewModelScope.launch { kidProfileRepository.ensureDefaultKid() }
     }
 
     fun signUp(loginId: String, password: String, name: String) {
@@ -250,7 +242,6 @@ class AuthViewModel(
             Log.d(TAG, "handleAuthResponse: session and profile saved, navigating to home")
             _authState.value = AuthState.Success(sessionId)
             kidProfileRepository.ensureDefaultKid()
-            syncTrialContent()
         }
     }
 
@@ -272,7 +263,6 @@ class AuthViewModel(
                 Log.d(TAG, "handleParentSelection: session and profile updated, navigating to home")
                 _authState.value = AuthState.Success(current.sessionId)
                 kidProfileRepository.ensureDefaultKid()
-                syncTrialContent()
             }
         } else {
             Log.w(TAG, "handleParentSelection: called but state is ${current::class.simpleName}, ignoring")
@@ -435,7 +425,6 @@ class AuthViewModel(
                 dataGuard.ensureOwner(OWNER_GUEST)
                 _authState.value = AuthState.Success("guest")
                 kidProfileRepository.ensureDefaultKid()
-                syncTrialContent()
             }
         }
     }
