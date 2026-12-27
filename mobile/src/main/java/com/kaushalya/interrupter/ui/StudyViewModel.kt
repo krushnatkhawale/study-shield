@@ -101,10 +101,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startStudySession(contentOverride: StudyContent? = null) {
-        val ip = selectedTvIp ?: manualIp
+        val ip = com.kaushalya.interrupter.ui.quiz.studySessionTargetIp(selectedTvIp, manualIp)
         val content = contentOverride ?: selectedContent
-        
-        if (ip.isEmpty()) {
+
+        if (ip == null) {
             _uiState.value = StudyUiState.Error("No TV selected")
             return
         }
@@ -117,42 +117,22 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.value = StudyUiState.Loading
             
-            val commandType = when (content.type) {
-                ContentType.QUIZ -> if (!content.questions.isNullOrEmpty()) "MCQ" else "FITB"
-                else -> "STUDY_SESSION"
-            }
-            
-            // Populating both the questions list AND the legacy fields for redundancy
-            val firstQ = content.questions?.firstOrNull()
-
             // Attach the selected kid's quiz presentation config (Features 4/5 + threshold).
             val sessionManager = SessionManager(getApplication())
             val kidId = sessionManager.selectedKidId
             val kidConfig = kidId?.let { sessionManager.getKidQuizConfig(it) } ?: KidQuizConfig()
-// Resolve the kid's name so the TV can show it and echo it back with the result,
-                // rather than the mobile re-deriving it later (which can go stale on account switch).
-                val allKids = KidProfileRepository.getInstance(getApplication()).getAllKidsOnce()
-                val kid = allKids.firstOrNull { it.id == kidId } ?: allKids.firstOrNull()
-                val kidName = kid?.name
+            // Resolve the kid's name so the TV can show it and echo it back with the result,
+            // rather than the mobile re-deriving it later (which can go stale on account switch).
+            val allKids = KidProfileRepository.getInstance(getApplication()).getAllKidsOnce()
+            val kid = com.kaushalya.interrupter.ui.quiz.resolveStudySessionKid(kidId, allKids)
 
-                val command = InterruptionCommand(
-                    type = commandType,
-                    duration = if (commandType == "STUDY_SESSION") sessionDuration.toLong() else sessionDuration.toLong() * 60,
-                    contentName = content.name,
-                    category = content.category,
-                    questions = content.questions,
-                    // Fallback fields populated with first question
-                    question = firstQ?.question ?: content.question,
-                    options = firstQ?.options ?: content.options,
-                    answer = firstQ?.answer ?: content.answer,
-                    description = firstQ?.description,
-                    revealReadLock = kidConfig.revealReadLock,
-                    autoDictation = kidConfig.autoDictation,
-                    fastAnswerThresholdMs = kidConfig.fastAnswerThresholdMs,
-                    kidName = kidName,
-                    greetingLanguage = kidConfig.greetingLanguage,
-                    avatarId = kid?.avatar ?: "hero"
-                )
+            val command = com.kaushalya.interrupter.ui.quiz.buildStudySessionCommand(
+                content = content,
+                sessionDuration = sessionDuration,
+                kidConfig = kidConfig,
+                kid = kid
+            )
+            val commandType = command.type
 
             Log.d("StudyViewModel", "Sending command: type=$commandType, questionsCount=${content.questions?.size ?: 0}")
 
@@ -194,7 +174,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun performSend(ip: String, command: InterruptionCommand, content: StudyContent, contentOverride: StudyContent?) {
         val result = repository.sendCommand(ip, command)
-        if (result.isSuccess) {
+        if (com.kaushalya.interrupter.ui.quiz.studySessionSendOutcome(result) is StudyUiState.Success) {
             saveToHistory(ip)
 
             repository.saveSession(
@@ -209,7 +189,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = StudyUiState.Success("Study session started on TV")
             hidePreview()
         } else {
-            _uiState.value = StudyUiState.Error("Failed to start session: ${result.exceptionOrNull()?.message}")
+            _uiState.value = com.kaushalya.interrupter.ui.quiz.studySessionSendOutcome(result)
         }
     }
 

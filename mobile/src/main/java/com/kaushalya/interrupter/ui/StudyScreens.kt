@@ -346,7 +346,8 @@ fun MainScreen(
                         QuizSetupScreen(
                             onBack = { navController.popBackStack() },
                             kidViewModel = kidViewModel,
-                            sessionManager = sessionManager
+                            sessionManager = sessionManager,
+                            studyViewModel = studyViewModel
                         )
                     }
                     composable(Screen.Parents.route) { ParentManagementScreen(sessionManager = sessionManager, onBack = { navController.popBackStack() }) }

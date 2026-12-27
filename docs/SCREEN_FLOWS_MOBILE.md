@@ -161,7 +161,7 @@ Kids: profile rows (name, grade); empty state "Click + to add your first child."
 Session Results list → Result Details; Edit Kid entry. Both the list (top card) and the detail view show a **"Play again for {name}"** button (SS-EXP-08): one tap re-sends the last session's pack to the TV with shuffled options; routes to Connected TVs if no TV is remembered.
 
 ### 3.7 Quiz Setup (non-guest)
-Per-kid quiz configuration; prompts to add a kid first if none exist.
+Per-kid quiz configuration; prompts to add a kid first if none exist. Kid tabs pick the child. Each quiz card has a **Select** button that sends that quiz to the selected TV for the child on the selected tab, through the same send path as Content Selection (StudyViewModel.startStudySession), so the command carries that child's name as kidName. A successful send shows "Session Confirmed". If no TV is selected, or the TV cannot be reached, Quiz Setup shows an "Error" dialog and nothing is reported as sent.
 
 ### 3.8 Parents (non-guest)
 Parent list; "Add Parent" dialog (Name required); Retry on failure.
