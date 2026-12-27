@@ -21,13 +21,16 @@ import com.kaushalya.interrupter.data.QuizLoader
 import com.kaushalya.interrupter.data.SessionManager
 import com.kaushalya.interrupter.data.StudyContent
 import com.kaushalya.interrupter.ui.KidProfileViewModel
+import com.kaushalya.interrupter.ui.StudyUiState
+import com.kaushalya.interrupter.ui.StudyViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuizSetupScreen(
     onBack: () -> Unit,
     kidViewModel: KidProfileViewModel,
-    sessionManager: SessionManager
+    sessionManager: SessionManager,
+    studyViewModel: StudyViewModel
 ) {
     val context = LocalContext.current
     val kidProfiles by kidViewModel.kidProfiles.collectAsState()
@@ -35,6 +38,10 @@ fun QuizSetupScreen(
     var availableQuizzes by remember { mutableStateOf<List<StudyContent>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Result of the last Select send (same state Content Selection shows).
+    val sendState by studyViewModel.uiState.collectAsState()
+    // Drop a result left over from another screen so it is not shown as this screen's result.
+    LaunchedEffect(Unit) { studyViewModel.resetState() }
 
     LaunchedEffect(selectedKidIndex, kidProfiles) {
         if (kidProfiles.isNotEmpty()) {
@@ -150,7 +157,15 @@ fun QuizSetupScreen(
                                         val cat = quiz.category ?: ""
                                         Text("$cat \u2022 $questionCount questions", fontSize = 14.sp, color = Color.Gray)
                                     }
-                                    TextButton(onClick = { /* TODO: schedule from quiz */ }) {
+                                    TextButton(onClick = {
+                                        val selectedKid = kidProfiles[selectedKidIndex]
+                                        sendQuizFromQuizSetup(
+                                            quiz = quiz,
+                                            selectedKidId = selectedKid.id,
+                                            setSelectedKidId = { sessionManager.selectedKidId = it },
+                                            startStudySession = { studyViewModel.startStudySession(contentOverride = it) }
+                                        )
+                                    }) {
                                         Text("Select")
                                     }
                                 }
@@ -160,5 +175,49 @@ fun QuizSetupScreen(
                 }
             }
         }
+    }
+
+    // FEAT-1793560481378: show the outcome of Select on Quiz Setup, so a failed send is not silent.
+    when (val state = sendState) {
+        is StudyUiState.Success -> {
+            AlertDialog(
+                onDismissRequest = { studyViewModel.resetState() },
+                confirmButton = { Button(onClick = { studyViewModel.resetState() }) { Text("OK") } },
+                title = { Text("Session Confirmed") },
+                text = { Text(state.message) }
+            )
+        }
+        is StudyUiState.Error -> {
+            AlertDialog(
+                onDismissRequest = { studyViewModel.resetState() },
+                confirmButton = { Button(onClick = { studyViewModel.resetState() }) { Text("OK") } },
+                title = { Text("Error") },
+                text = { Text(quizSetupVisibleError(state) ?: state.message) }
+            )
+        }
+        is StudyUiState.ConfirmGreetingFallback -> {
+            val langLabel = com.kaushalya.interrupter.data.GreetingLanguages.labelOf(state.command.greetingLanguage ?: "en")
+            AlertDialog(
+                onDismissRequest = { studyViewModel.resetState() },
+                title = { Text("Greeting language not supported") },
+                text = {
+                    Text(
+                        "This TV can't speak $langLabel for the end-of-quiz greeting, " +
+                            "so it would fall back to English."
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { studyViewModel.confirmGreetingFallback(state, useEnglish = true) }) {
+                        Text("Use English instead")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { studyViewModel.confirmGreetingFallback(state, useEnglish = false) }) {
+                        Text("Start anyway")
+                    }
+                }
+            )
+        }
+        else -> {}
     }
 }
