@@ -7,6 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * FEAT-1793562293589: no longer called. Parent sessions do not write the question bank;
+ * POST /api/v1/questions/load is admin-only on the backend.
+ *
  * Downloads (seeds) the Trial-class question bank to the backend on login.
  *
  * The backend starts empty; it loads its catalog lazily via POST /api/v1/questions/load.
