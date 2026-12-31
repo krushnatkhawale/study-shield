@@ -59,6 +59,8 @@ class SessionManagerTest {
         appContext.getSharedPreferences("auth_session", android.content.Context.MODE_PRIVATE).edit().clear().apply()
 
         val sm1 = SessionManager(appContext)
+        // A real guest session always has a session id (backend guest JWT, or "guest" offline).
+        sm1.sessionId = "guest-test-session"
         sm1.isGuest = true
         assertTrue(sm1.isGuest)
         assertTrue(sm1.isLoggedIn())
@@ -66,6 +68,23 @@ class SessionManagerTest {
         val sm2 = SessionManager(appContext)
         assertTrue(sm2.isGuest)
         assertTrue(sm2.isLoggedIn())
+    }
+
+    @Test
+    fun guest_flag_without_session_id_is_not_logged_in() {
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        appContext.getSharedPreferences("auth_session", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+
+        val sm1 = SessionManager(appContext)
+        sm1.isGuest = true
+
+        assertTrue(sm1.isGuest)
+        assertNull(sm1.sessionId)
+        assertFalse(sm1.isLoggedIn())
+
+        val sm2 = SessionManager(appContext)
+        assertTrue(sm2.isGuest)
+        assertFalse(sm2.isLoggedIn())
     }
 
     @Test

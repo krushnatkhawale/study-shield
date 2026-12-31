@@ -85,12 +85,26 @@ class ParallelHeavyTest(unittest.TestCase):
             reported = se.report(args)
         return code, reported, json.loads((self.out / "report.json").read_text())
 
+    def expected_mobile_test_count(self):
+        # Count directly from the copied sources, independently of the gate's discovery.
+        count = 0
+        for directory in (self.root / "mobile/src/androidTest", self.root / "mobile/src/sharedTest",
+                          self.root / "test-fixtures/shared-instrumented"):
+            for path in directory.rglob("*"):
+                if path.suffix in (".kt", ".java"):
+                    count += sum(
+                        1 for line in path.read_text(encoding="utf-8").splitlines()
+                        if line.strip().startswith(("@Test", "@org.junit.Test"))
+                    )
+        self.assertGreater(count, 0)
+        return count
+
     def test_live_exchange_runs_all_tests_on_separate_emulators(self):
         code, reported, data = self.run_gate()
         self.assertEqual((0, 0), (code, reported), self.logs.getvalue() + str(data))
         mobile = se.read_tests(self.parallel_out / "mobile/test-results")
         tv = se.read_tests(self.parallel_out / "tv/test-results")
-        self.assertEqual(23, len(mobile))
+        self.assertEqual(self.expected_mobile_test_count(), len(mobile))
         self.assertEqual(1, len(tv))
         self.assertEqual({"passed"}, set(mobile.values()) | set(tv.values()))
         for app, serial in (("mobile", "emulator-5554"), ("tv", "emulator-5556")):
@@ -138,9 +152,11 @@ class ParallelHeavyTest(unittest.TestCase):
         code, reported, data = self.run_gate("auth-failure")
         self.assertEqual((1, 1), (code, reported))
         tests = se.read_tests(self.parallel_out / "mobile/test-results")
-        self.assertEqual(23, len(tests))
-        key = "com.kaushalya.interrupter.AuthViewModelTest#checkExistingSession_clears_session_when_valid_explicitly_false"
+        self.assertEqual(self.expected_mobile_test_count(), len(tests))
+        key = "com.kaushalya.interrupter.AuthViewModelTest#checkExistingSession_keeps_session_when_valid_explicitly_false"
+        self.assertIn(key, tests)
         self.assertEqual("failed", tests[key])
+        self.assertEqual({key}, {name for name, status in tests.items() if status != "passed"})
         self.assertFalse(data["success"])
 
     def test_timeout_records_failure_and_diagnostics(self):

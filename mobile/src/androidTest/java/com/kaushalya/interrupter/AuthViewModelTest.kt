@@ -129,7 +129,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun checkExistingSession_clears_session_when_valid_explicitly_false() = authTest {
+    fun checkExistingSession_keeps_session_when_valid_explicitly_false() = authTest {
         sessionManager.sessionId = "stored-session"
 
         val vm = createViewModel(sessionManager, ctx, FakeAuthRepository(
@@ -138,8 +138,12 @@ class AuthViewModelTest {
         vm.checkExistingSession()
         settleAuthWork()
 
-        assertTrue(vm.authState.value is AuthState.Idle)
-        assertNull(sessionManager.sessionId)
+        // 2026-09-05 ADR: startup validation failure keeps the local session.
+        assertTrue(vm.authState.value is AuthState.Success)
+        assertEquals("stored-session", (vm.authState.value as AuthState.Success).sessionId)
+        assertEquals("stored-session", sessionManager.sessionId)
+        assertEquals("stored-session", SessionManager(ctx).sessionId)
+        assertFalse(vm.isCheckingSession.value)
     }
 
     @Test
@@ -157,7 +161,7 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun checkExistingSession_forcesRelogin_when_token_rejected() = authTest {
+    fun checkExistingSession_keeps_session_when_token_rejected() = authTest {
         sessionManager.sessionId = "expired-session"
 
         val vm = createViewModel(sessionManager, ctx, FakeAuthRepository(
@@ -166,8 +170,12 @@ class AuthViewModelTest {
         vm.checkExistingSession()
         settleAuthWork()
 
-        assertTrue(vm.authState.value is AuthState.Idle)
-        assertNull(sessionManager.sessionId)
+        // 2026-09-05 ADR: a 401/403 from startup validation keeps the local session.
+        assertTrue(vm.authState.value is AuthState.Success)
+        assertEquals("expired-session", (vm.authState.value as AuthState.Success).sessionId)
+        assertEquals("expired-session", sessionManager.sessionId)
+        assertEquals("expired-session", SessionManager(ctx).sessionId)
+        assertFalse(vm.isCheckingSession.value)
     }
 
     @Test
@@ -337,6 +345,7 @@ class AuthViewModelTest {
                 sessionId = "session-from-signin",
                 loginId = "testuser",
                 parentName = "Parent",
+                parentId = "parent-1",
                 accountId = "acc-1"
             )
         )
@@ -349,5 +358,111 @@ class AuthViewModelTest {
         assertEquals("session-from-signin", sm2.sessionId)
         assertEquals("testuser", sm2.loginId)
         assertEquals("Parent", sm2.parentName)
+        assertEquals("parent-1", sm2.parentId)
     }
+
+    @Test
+    fun handleAuthResponse_parent_identity_survives_child_profile_refresh() = authTest {
+        val vm = createViewModel(sessionManager, ctx)
+        vm.handleAuthResponse(
+            AuthResponse(
+                sessionId = "session-signup",
+                loginId = "parent@test.test",
+                accountId = "acc-2",
+                parentId = "parent-2",
+                parentName = "Asha"
+            )
+        )
+        settleAuthWork()
+
+        // Same profile write KidProfileRepository.refreshProfileKids() performs.
+        sessionManager.updateProfile {
+            copy(kids = listOf(com.kaushalya.interrupter.data.ProfileKid(id = "kid-1", name = "Kid 1", gender = null)))
+        }
+
+        val sm2 = SessionManager(ctx)
+        assertEquals("parent-2", sm2.parentId)
+        assertEquals("Asha", sm2.parentName)
+        assertEquals(1, sm2.profile.kids.size)
+    }
+
+    @Test
+    fun handleParentSelection_saves_selected_parent_across_instances() = authTest {
+        val vm = createViewModel(sessionManager, ctx)
+        vm.handleAuthResponse(
+            AuthResponse(
+                sessionId = "shared-session",
+                loginId = "family@test.test",
+                accountId = "acc-family",
+                requiresParentSelection = true,
+                parents = listOf(
+                    com.kaushalya.interrupter.data.ParentSummary("p-mom", "Mom"),
+                    com.kaushalya.interrupter.data.ParentSummary("p-dad", "Dad")
+                )
+            )
+        )
+        settleAuthWork()
+        assertTrue(vm.authState.value is AuthState.ParentSelectionRequired)
+
+        vm.handleParentSelection("p-dad", "Dad")
+        settleAuthWork()
+
+        assertTrue(vm.authState.value is AuthState.Success)
+        assertEquals("shared-session", (vm.authState.value as AuthState.Success).sessionId)
+        val sm2 = SessionManager(ctx)
+        assertEquals("shared-session", sm2.sessionId)
+        assertEquals("p-dad", sm2.parentId)
+        assertEquals("Dad", sm2.parentName)
+        assertEquals("acc-family", sm2.profile.account)
+        assertEquals(2, sm2.profile.parents.size)
+    }
+
+    @Test
+    fun handleAuthResponse_without_parent_fields_does_not_keep_previous_parent() = authTest {
+        sessionManager.sessionId = "old-session"
+        sessionManager.parentId = "old-parent"
+        sessionManager.parentName = "Old Parent"
+
+        val vm = createViewModel(sessionManager, ctx)
+        vm.handleAuthResponse(
+            AuthResponse(sessionId = "guest-jwt", accountId = "guest-acc")
+        )
+        settleAuthWork()
+
+        val sm2 = SessionManager(ctx)
+        assertEquals("guest-jwt", sm2.sessionId)
+        assertNull(sm2.parentId)
+        assertNull(sm2.parentName)
+    }
+
+    @Test
+    fun switching_accounts_replaces_previous_parent_identity() = authTest {
+        val vm = createViewModel(sessionManager, ctx)
+        vm.handleAuthResponse(
+            AuthResponse(sessionId = "s-a", loginId = "a@test.test", accountId = "acc-a", parentId = "p-a", parentName = "Parent A")
+        )
+        settleAuthWork()
+        vm.handleAuthResponse(
+            AuthResponse(sessionId = "s-b", loginId = "b@test.test", accountId = "acc-b", parentId = "p-b", parentName = "Parent B")
+        )
+        settleAuthWork()
+
+        val sm2 = SessionManager(ctx)
+        assertEquals("s-b", sm2.sessionId)
+        assertEquals("p-b", sm2.parentId)
+        assertEquals("Parent B", sm2.parentName)
+    }
+
+    @Test
+    fun handleAuthResponse_without_session_id_shows_error() = authTest {
+        val vm = createViewModel(sessionManager, ctx)
+        vm.handleAuthResponse(AuthResponse(loginId = "nobody", parentId = "p-x", parentName = "X"))
+        settleAuthWork()
+
+        val state = vm.authState.value
+        assertTrue(state is AuthState.Error)
+        assertEquals("No session ID returned", (state as AuthState.Error).message)
+        assertNull(SessionManager(ctx).sessionId)
+    }
+
 }

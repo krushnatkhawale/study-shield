@@ -28,7 +28,28 @@ object SystemUiReadiness {
         ).use { it.readBytes().toString(Charsets.UTF_8) }
 
     fun hasSystemUiDialog(): Boolean =
-        ANR_WINDOW.containsMatchIn(shell("dumpsys -t 5 window windows"))
+        ANR_WINDOW.containsMatchIn(shell("dumpsys -t 5 window windows")) || hasAccessibleAnrDialog()
+
+    @Suppress("DEPRECATION")
+    private fun hasAccessibleAnrDialog(): Boolean {
+        // dumpsys can return incomplete output while the system process is unresponsive.
+        // Accessibility still reports the dialog when interactive windows are retrieved.
+        val windows = instrumentation.uiAutomation.windows
+        var found = false
+        for (window in windows) {
+            try {
+                when (normalizeTitle(window.title)) {
+                    "Application Not Responding: system",
+                    "Application Not Responding: com.android.systemui",
+                    "Process system isn't responding",
+                    "System UI isn't responding" -> found = true
+                }
+            } finally {
+                window.recycle()
+            }
+        }
+        return found
+    }
 
     var app: String = ""
     var test: String = ""
@@ -159,9 +180,12 @@ object SystemUiReadiness {
         var reason = "System UI did not respond"
         while (SystemClock.uptimeMillis() < end) {
             val windows = shell("dumpsys -t 5 window windows")
-            if (ANR_WINDOW.containsMatchIn(windows)) {
+            val accessibleDialog = if (ANR_WINDOW.containsMatchIn(windows)) false else hasAccessibleAnrDialog()
+            if (ANR_WINDOW.containsMatchIn(windows) || accessibleDialog) {
                 reason = if (ANR_WINDOW.findAll(windows).any { it.value == "Application Not Responding: system" }) {
                     "Process system isn't responding dialog is showing"
+                } else if (accessibleDialog && !ANR_WINDOW.containsMatchIn(windows)) {
+                    "An ANR dialog is showing"
                 } else {
                     "System UI isn't responding dialog is showing"
                 }

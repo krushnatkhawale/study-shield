@@ -280,12 +280,19 @@ class ScreenEvidenceRule(private val app: String, private val flow: String) : Te
         absent: List<String>,
         composeRegions: () -> List<TextRegion>?
     ) {
-        val end = SystemClock.uptimeMillis() + 15_000
+        val deadline = CaptureDeadline({ SystemClock.uptimeMillis() })
         var problem = "screen was not ready"
-        if (SystemUiReadiness.hasSystemUiDialog()) SystemUiReadiness.awaitReady()
+        fun recoverDialogIfPresent() {
+            if (SystemUiReadiness.hasSystemUiDialog()) {
+                android.util.Log.w("ScreenEvidenceRule", "Waiting for ANR dialog before capturing $flow/$step")
+                deadline.recover { timeout -> SystemUiReadiness.awaitReady(timeout) }
+                shell("cmd statusbar collapse")
+            }
+        }
+        recoverDialogIfPresent()
         shell("cmd statusbar collapse")
-        while (SystemClock.uptimeMillis() < end) {
-            if (SystemUiReadiness.hasSystemUiDialog()) SystemUiReadiness.awaitReady()
+        while (!deadline.expired()) {
+            recoverDialogIfPresent()
             val before = composeRegions()
             val activity = activeActivity()
             if (before == null || activity == null) {
@@ -336,8 +343,11 @@ class ScreenEvidenceRule(private val app: String, private val flow: String) : Te
                     }
                 }
             }
+            // A dialog can return during an attempt, including the attempt that reaches
+            // the deadline. Dismiss it before deciding whether capture may retry.
+            recoverDialogIfPresent()
             // Retry only after an unsuccessful check.
-            SystemClock.sleep(100)
+            if (!deadline.expired()) SystemClock.sleep(100)
         }
         throw AssertionError("Could not capture $flow/$step: $problem")
     }

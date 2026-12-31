@@ -134,6 +134,10 @@ On success:
     ├── sessionManager.accountId = response.accountId
     ├── sessionManager.parentId = response.parentId
     ├── sessionManager.parentName = response.parentName
+    ├── profile = ProfileData(account, parents,
+    │       defaultParentId = response.parentId,
+    │       defaultParentName = response.parentName)
+    │     ← the stored profile keeps the parent id and name (FEAT-1798743398176)
     └── authState = Success(sessionId)
 
 AppNavigation LaunchedEffect(authState, isCheckingSession) fires:
@@ -204,6 +208,8 @@ User picks a parent:
     sessionManager.sessionId = current.sessionId
     sessionManager.parentId = parentId
     sessionManager.parentName = parentName
+    profile = existing.copy(parents,
+        defaultParentId = parentId, defaultParentName = parentName)
     authState = Success(sessionId)
     → screen = "main"
 
@@ -223,8 +229,16 @@ User taps "Continue as Guest" on WelcomeScreen
 AuthViewModel.guestLogin():
   sessionManager.isGuest = true
   sessionManager.hasSeenCarousel = true
-  sessionManager.sessionId = "guest"
-  authState = Success("guest")
+  refreshGuestSession():
+    POST /api/auth/guest succeeds
+      → handleAuthResponse(response): stores the backend guest JWT as sessionId
+      → sessionManager.isGuest = true again (handleAuthResponse clears prefs)
+    backend unavailable and no session stored yet
+      → sessionManager.sessionId = "guest" (local offline guest session)
+  authState = Success(sessionId)
+
+A guest is logged in only because a sessionId is stored. `isLoggedIn()` is
+`sessionId != null`; the guest flag alone does not count as logged in.
 
 AppNavigation LaunchedEffect:
   authState is Success → screen = "main"
@@ -248,24 +262,24 @@ checkExistingSession():
   └── has real session:
       GET /api/auth/validate
       ├── 200 + valid = true/null  → authState = Success
-      ├── 200 + valid = false       → clear, authState = Idle
-      ├── 401 / 403 (token rejected) → drop sessionId, authState = Idle (re-login)
+      ├── 200 + valid = false       → keep stored session, authState = Success
+      ├── 401 / 403 (token rejected) → keep stored session, authState = Success
       └── Any other error (network, 400, 500) → authState = Success (trust local)
 
 AppNavigation LaunchedEffect:
   authState is Success → screen = "main"
-  authState is Idle → screen = "welcome" (session expired)
+  authState is Idle → screen = "welcome" (no stored session)
 ```
 
 ### Validation Error Handling
 
-All API errors during session validation **trust the local session**. The session is only cleared if:
+Startup session validation **trusts the local session** (2026-09-05 decision, "Auth persistence and 401 error resolution"). A stored session stays and the main screen opens when startup validation returns `valid: false`, `401`, or `403`, and on network or server errors (which also enter offline mode).
 
-1. Server explicitly returns `200 OK` with `"valid": false` in the response body
-2. Server explicitly rejects the token on an authenticated call (`401` / `403`) — from startup validation *or* mid-use via `AuthExpiryInterceptor`
-3. User explicitly signs out
+The session is cleared later if:
 
-This prevents transient API failures (network blips, server 400/500, bad header format) from logging the user out — while an expired/rejected token is treated as authoritative and routes back to login.
+1. The app started offline and the background retry later gets `200 OK` with `"valid": false`
+2. Another authenticated non-guest call is rejected with `401` / `403` during use (`AuthExpiryInterceptor`, which ignores the validation endpoint)
+3. User explicitly signs out, or a guest logs out (guest logout clears the session id and the guest flag)
 
 ## Session Expiry During Use (401 / 403)
 
