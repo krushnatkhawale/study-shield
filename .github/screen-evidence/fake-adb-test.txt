@@ -187,7 +187,7 @@ elif cmd[0] == "shell":
                         meta["capturedAtMs"] = int(time.time() * 1000)
                         meta["dialogDismissals"] = [event]
                         metadata.write_text(json.dumps(meta))
-                if mode == "auth-failure" and test.endswith("#checkExistingSession_clears_session_when_valid_explicitly_false"):
+                if mode == "auth-failure" and test.endswith("com.kaushalya.interrupter.AuthViewModelTest#checkExistingSession_keeps_session_when_valid_explicitly_false"):
                     ok = False
                     detail = "java.lang.AssertionError"
                 if mode == "timeout" and app == "mobile" and "screenEvidenceBridgePort" not in opts:
