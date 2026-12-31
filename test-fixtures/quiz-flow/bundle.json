@@ -1,0 +1,100 @@
+{
+  "id": 1,
+  "className": "Class 4",
+  "subjects": [
+    "Science"
+  ],
+  "quizCount": 2,
+  "quizzes": [
+    {
+      "id": 1,
+      "title": "Science · Test Planets",
+      "contentPackName": "Test",
+      "quizType": "MCQ",
+      "questions": [
+        {
+          "id": 101,
+          "questionText": "Which planet is known as the Red Planet?",
+          "questionType": "MCQ",
+          "options": [
+            {
+              "id": "0",
+              "text": "Venus"
+            },
+            {
+              "id": "1",
+              "text": "Mars"
+            },
+            {
+              "id": "2",
+              "text": "Jupiter"
+            },
+            {
+              "id": "3",
+              "text": "Mercury"
+            }
+          ],
+          "correctAnswers": [
+            "1"
+          ]
+        },
+        {
+          "id": 102,
+          "questionText": "How many legs does a spider have?",
+          "questionType": "MCQ",
+          "options": [
+            {
+              "id": "0",
+              "text": "8"
+            },
+            {
+              "id": "1",
+              "text": "6"
+            },
+            {
+              "id": "2",
+              "text": "10"
+            },
+            {
+              "id": "3",
+              "text": "4"
+            }
+          ],
+          "correctAnswers": [
+            "0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Math · Test Numbers",
+      "contentPackName": "Test",
+      "quizType": "MCQ",
+      "questions": [
+        {
+          "id": 103,
+          "questionText": "What is 2 + 3?",
+          "questionType": "MCQ",
+          "options": [
+            {
+              "id": "0",
+              "text": "5"
+            },
+            {
+              "id": "1",
+              "text": "6"
+            },
+            {
+              "id": "2",
+              "text": "7"
+            }
+          ],
+          "correctAnswers": [
+            "0"
+          ]
+        }
+      ]
+    }
+  ]
+}

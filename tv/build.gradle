@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     id 'jacoco'
+    alias(libs.plugins.compose.screenshot)
 }
 
 android {
@@ -16,6 +17,8 @@ android {
         targetSdk 35
         versionCode 1
         versionName "1.0"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -44,8 +47,7 @@ android {
     }
 }
 
-// Line coverage for the TV module. The module has no unit tests yet, so the
-// coverage check reports it as "no tests" until tests are added.
+// Line coverage for the TV module from local unit tests.
 tasks.register('jacocoTestReport', JacocoReport) {
     dependsOn 'testDebugUnitTest'
 
@@ -96,3 +98,5 @@ dependencies {
     debugImplementation libs.androidx.compose.ui.tooling
     debugImplementation libs.androidx.compose.ui.test.manifest
 }
+
+apply from: rootProject.file('gradle/ui-tests.gradle')

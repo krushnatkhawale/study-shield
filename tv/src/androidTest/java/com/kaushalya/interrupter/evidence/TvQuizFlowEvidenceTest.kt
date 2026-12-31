@@ -1,0 +1,120 @@
+package com.kaushalya.interrupter.evidence
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.view.KeyEvent
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.kaushalya.interrupter.LockPersistenceManager
+import com.kaushalya.interrupter.MainActivity
+import com.kaushalya.interrupter.TvServerService
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TvQuizFlowEvidenceTest {
+    private val compose = createEmptyComposeRule()
+    private val evidence = ScreenEvidenceRule("tv", QuizFlowFixtures.FLOW)
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(evidence)
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)
+        ).use { it.readBytes() }
+    }
+
+    private fun waitFor(text: String) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun key(code: Int) {
+        instrumentation.sendKeyDownUpSync(code)
+        compose.waitForIdle()
+    }
+
+    private fun activities(): List<Activity> {
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        return listOf(Stage.RESUMED, Stage.STARTED, Stage.PAUSED, Stage.STOPPED)
+            .flatMap { monitor.getActivitiesInStage(it) }.distinct()
+    }
+
+    @Test
+    fun childPlaysQuizWithDpadAndReturnsResult() {
+        val input = QuizFlowFixtures.transferredOrFixture("screenEvidenceCommand", "command.json")
+        val support = TvQuizSupport(input)
+        try {
+            shell("appops set " + context.packageName + " SYSTEM_ALERT_WINDOW allow")
+            if (Build.VERSION.SDK_INT >= 33) {
+                shell("pm grant " + context.packageName + " android.permission.POST_NOTIFICATIONS")
+            }
+            LockPersistenceManager(context).clearLockCommand()
+            context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            waitFor("Interrupter Ready! 🚀")
+
+            support.send()
+            val questions = support.command.questions!!
+            waitFor(questions.first().question)
+
+            var delivered: Intent? = null
+            instrumentation.runOnMainSync {
+                delivered = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                    .firstOrNull { it is MainActivity }?.intent
+            }
+            support.assertIntent(checkNotNull(delivered))
+            val received = checkNotNull(LockPersistenceManager(context).getSavedLockCommand())
+            evidence.message(
+                "command",
+                kotlinx.serialization.json.Json.encodeToString(
+                    com.kaushalya.interrupter.InterruptionCommand.serializer(), received
+                )
+            )
+            evidence.capture("before-answer")
+
+            questions.forEachIndexed { index, question ->
+                waitFor(question.question)
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(isFocused() and hasText(question.options.first())).fetchSemanticsNodes().isNotEmpty()
+                }
+                when (val correct = question.options.indexOf(question.answer)) {
+                    0 -> Unit
+                    1 -> key(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    2 -> key(KeyEvent.KEYCODE_DPAD_DOWN)
+                    3 -> {
+                        key(KeyEvent.KEYCODE_DPAD_DOWN)
+                        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    }
+                    else -> fail("Unexpected answer index $correct for question $index")
+                }
+                compose.onNode(hasText(question.answer)).assertIsFocused()
+                key(KeyEvent.KEYCODE_DPAD_CENTER)
+            }
+
+            waitFor("2 out of 2 correct")
+            compose.onNodeWithText("Quiz by " + QuizFlowFixtures.KID).assertIsDisplayed()
+            val result = support.awaitResult()
+            evidence.message("result", result)
+            evidence.capture("quiz-completed")
+        } finally {
+            support.close()
+            instrumentation.runOnMainSync {
+                activities().filterIsInstance<MainActivity>().forEach { it.finish() }
+            }
+            context.stopService(Intent(context, TvServerService::class.java))
+            LockPersistenceManager(context).clearLockCommand()
+        }
+    }
+}
