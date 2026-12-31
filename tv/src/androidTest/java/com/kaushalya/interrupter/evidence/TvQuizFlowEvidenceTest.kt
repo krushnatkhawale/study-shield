@@ -35,8 +35,33 @@ class TvQuizFlowEvidenceTest {
     }
 
     private fun waitFor(text: String) {
+        val started = android.os.SystemClock.uptimeMillis()
+        var restored = false
         compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+            val present = try {
+                compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                if (e.message?.startsWith("No compose hierarchies found in the app") != true) throw e
+                SystemUiReadiness.dismissSystemUiDialog()
+                // The TV service replaces or recreates MainActivity when a quiz arrives.
+                // If Android leaves the launcher in front, restore the existing TV task.
+                if (!restored && android.os.SystemClock.uptimeMillis() - started >= 2_000) {
+                    val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE)
+                        as android.app.ActivityManager
+                    val task = manager.appTasks.firstOrNull {
+                        val info = it.taskInfo
+                        info?.baseActivity?.className == MainActivity::class.java.name ||
+                            info?.topActivity?.className == MainActivity::class.java.name
+                    }
+                    if (task != null) {
+                        android.util.Log.w("TvQuizFlowEvidenceTest", "Restoring the existing TV activity")
+                        task.moveToFront()
+                        restored = true
+                    }
+                }
+                false
+            }
+            present
         }
     }
 
@@ -53,6 +78,7 @@ class TvQuizFlowEvidenceTest {
 
     @Test
     fun childPlaysQuizWithDpadAndReturnsResult() {
+        SystemUiReadiness.awaitReady()
         val input = if (LiveQuizBridge.enabled()) {
             LiveQuizBridge.receive("command")
         } else {
@@ -65,9 +91,11 @@ class TvQuizFlowEvidenceTest {
                 shell("pm grant " + context.packageName + " android.permission.POST_NOTIFICATIONS")
             }
             LockPersistenceManager(context).clearLockCommand()
+            SystemUiReadiness.awaitReady()
             context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             waitFor("Interrupter Ready! 🚀")
 
+            SystemUiReadiness.awaitReady()
             support.send()
             val questions = support.command.questions!!
             waitFor(questions.first().question)

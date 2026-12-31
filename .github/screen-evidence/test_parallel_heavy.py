@@ -172,6 +172,35 @@ class ParallelHeavyTest(unittest.TestCase):
         self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
         self.assertIn("unexpected device", self.logs.getvalue())
 
+    def test_system_ui_dialogs_are_dismissed_before_tests(self):
+        code, reported, _ = self.run_gate("systemui-dismiss")
+        self.assertEqual((0, 0), (code, reported), self.logs.getvalue())
+        calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
+        for serial in ("emulator-5554", "emulator-5556"):
+            taps = [i for i, c in enumerate(calls) if c[1] == serial and c[2] == "shell"
+                    and c[3].startswith("input tap ")]
+            self.assertEqual(1, len(taps))
+            first_test = next(i for i, c in enumerate(calls) if c[1] == serial and c[2] == "shell"
+                              and "am instrument" in c[3])
+            self.assertLess(taps[0], first_test)
+        self.assertIn("Tests started:", self.logs.getvalue())
+
+    def assert_system_ui_blocks_tests(self, mode):
+        import functools
+        short = functools.partial(ph.wait_for_system_ui, timeout=0.3)
+        with mock.patch.object(ph, "wait_for_system_ui", short):
+            with self.assertRaisesRegex(RuntimeError, "System UI did not become ready"):
+                self.run_gate(mode)
+        self.assertFalse((self.adb_state / "gradle-calls.jsonl").exists())
+        self.assertNotIn("Tests started:", self.logs.getvalue())
+        self.assertTrue((self.parallel_out / "mobile/logs/system-ui-readiness-logcat.txt").exists())
+
+    def test_persistent_system_ui_dialog_prevents_tests(self):
+        self.assert_system_ui_blocks_tests("systemui-anr")
+
+    def test_unresponsive_system_ui_without_dialog_prevents_tests(self):
+        self.assert_system_ui_blocks_tests("systemui-unresponsive")
+
     def test_missing_emulator_installs_and_runs_nothing(self):
         with self.assertRaisesRegex(RuntimeError, "tests were not started"):
             self.run_gate("no-tv")

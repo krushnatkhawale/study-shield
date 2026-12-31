@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import screen_evidence as se
+from system_ui import wait_for_system_ui
 
 DEVICES = {
     "mobile": {"port": 5554, "serial": "emulator-5554", "avd": "study-shield-mobile", "bridge": 18991},
@@ -370,6 +371,9 @@ class Instrumentation:
                     not self.errors and bool(p.results)
                     and all(r["status"] != "failed" for r in p.results)
                 )
+            if not self.success and code != -1:
+                # Preserve device logs close to the failure; later phases can rotate them.
+                self.gate.diagnostics(app, self.phase)
         except Exception as e:
             self.error(f"{self.phase} could not run: {e}")
             self.stop()
@@ -811,6 +815,11 @@ class Gate:
         self.clear_device(app)
         run = Instrumentation(self, app, "remaining", tests=remaining)
         self.runs[app].append(run)
+        try:
+            wait_for_system_ui(app, shell, log, deadline=self.deadline)
+        except RuntimeError:
+            self.diagnostics(app, "system-ui-readiness")
+            raise
         log(f"[{app}] Starting additional instrumented tests on {DEVICES[app]['serial']}.")
         try:
             run.start(210).wait()
@@ -833,6 +842,16 @@ class Gate:
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(self.install, DEVICES))
         self.save()
+
+        def ready(app: str):
+            try:
+                wait_for_system_ui(app, shell, log, deadline=self.deadline)
+            except RuntimeError:
+                self.diagnostics(app, "system-ui-readiness")
+                raise
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(ready, DEVICES))
 
         log("Tests started: mobile on emulator-5554 and TV on emulator-5556.")
         for flow in se.cross_flows(self.data):

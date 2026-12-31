@@ -71,7 +71,35 @@ elif cmd[0] == "logcat":
     print((dev / "logcat").read_text() if (dev / "logcat").exists() else "diagnostic log")
 elif cmd[0] == "shell":
     c = shlex.split(cmd[1])
-    if c[:3] == ["pm", "path", "com.kaushalya.interrupter"]:
+    if c == ["dumpsys", "-t", "5", "window", "windows"]:
+        dialog = dev / "system-ui-dialog"
+        if mode == "systemui-anr" or (mode in ("systemui-dismiss", "systemui-timeout-dialog") and not (dev / "dialog-initialized").exists()):
+            (dev / "dialog-initialized").write_text("yes")
+            dialog.write_text("yes")
+        print("WINDOW MANAGER WINDOWS (dumpsys window windows)")
+        print("  Window #0 Window{a u0 StatusBar}:")
+        if dialog.exists() or mode == "systemui-anr":
+            print("  Window #1 Window{b u0 Application Not Responding: com.android.systemui}:")
+    elif c[:2] == ["rm", "-f"] and c[2] == "/data/local/tmp/study-shield-systemui.xml":
+        pass
+    elif c == ["uiautomator", "dump", "/data/local/tmp/study-shield-systemui.xml"]:
+        print("UI hierchary dumped")
+    elif c == ["cat", "/data/local/tmp/study-shield-systemui.xml"]:
+        print('<hierarchy><node resource-id="android:id/aerr_close" text="Close app" bounds="[450,480,650,530]"/><node resource-id="android:id/aerr_wait" text="Wait" bounds="[450,550,650,610]"/></hierarchy>')
+    elif c == ["input", "tap", "550", "580"]:
+        if mode != "systemui-anr":
+            (dev / "system-ui-dialog").unlink(missing_ok=True)
+    elif c == ["pidof", "com.android.systemui"]:
+        print("922")
+    elif c[:5] == ["dumpsys", "-t", "5", "activity", "service"]:
+        if mode == "systemui-unresponsive":
+            print("*** SERVICE DUMP TIMEOUT EXPIRED ***")
+        else:
+            print("SERVICE com.android.systemui/.SystemUIService")
+            print("Dump took 2ms")
+    elif c == ["cmd", "statusbar", "collapse"]:
+        pass
+    elif c[:3] == ["pm", "path", "com.kaushalya.interrupter"]:
         print("package:/data/app/base.apk")
     elif c[0] == "sha256sum":
         print(hashlib.sha256(Path((dev / "apk").read_text()).read_bytes()).hexdigest())

@@ -18,12 +18,14 @@ class MobileQuizFlowEvidenceTest {
 
     @Test
     fun parentSendsQuizAndReceivesResultForSameChild() {
+        SystemUiReadiness.awaitReady()
         val scenario = MobileQuizScenario(compose)
         try {
             scenario.start()
             compose.setContent { scenario.Content() }
             scenario.selectChildAndQuiz(success::capture)
             scenario.assertSent()
+            SystemUiReadiness.awaitReady()
             success.message("command", scenario.receivedCommand!!)
             success.capture("quiz-sent")
 
@@ -43,6 +45,7 @@ class MobileQuizFlowEvidenceTest {
 
     @Test
     fun unreachableTvShowsErrorAndSavesNoResult() {
+        SystemUiReadiness.awaitReady()
         val scenario = MobileQuizScenario(compose)
         try {
             scenario.start(unreachable = true)

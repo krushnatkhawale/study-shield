@@ -34,6 +34,7 @@ class ScreenEvidenceRule(private val app: String, private val flow: String) : Te
 
     fun capture(step: String) {
         if (!selected) return
+        if (step != "failure") SystemUiReadiness.awaitReady()
         instrumentation.waitForIdleSync()
         // Allow dialog and window animations to finish before taking the screen.
         Thread.sleep(500)
