@@ -90,6 +90,18 @@ object GreetingLanguages {
     fun labelOf(tag: String): String = options.firstOrNull { it.first == tag }?.second ?: "English"
 }
 
+/**
+ * FEAT-1798759301001: one question the child answered wrong, as the parent reads it.
+ * [questionNumber] is the 1-based position in the quiz.
+ */
+@Serializable
+data class MissedQuestion(
+    val questionNumber: Int,
+    val question: String,
+    val childAnswer: String,
+    val correctAnswer: String
+)
+
 @Serializable
 data class QuizResultMessage(
     val score: Int,
@@ -100,8 +112,11 @@ data class QuizResultMessage(
     val completedAt: Long = System.currentTimeMillis(),
     val fastAnswerCount: Int = 0,
     // Echo back which kid the quiz was for so the mobile stores it under the right profile.
-    val kidName: String? = null
+    val kidName: String? = null,
+    // Missed questions only. null/absent = details unavailable (older TV); [] = none missed.
+    val missedQuestions: List<MissedQuestion>? = null
 )
+
 
 /** Reply to the TV's `TTS_CAP_CHECK` probe: the TV's speakable TTS locale tags. */
 @Serializable
@@ -373,7 +388,9 @@ data class QuizResult(
     val syncStatus: Int = 0, // 0: Local, 1: Synced, 2: SyncFailed
     val backendId: Long? = null, // Backend-assigned ID for dedup on fetch
     val mode: String = "online", // "online" or "offline"
-    val fastAnswerCount: Int = 0 // Answers given suspiciously fast (parent-side signal only)
+    val fastAnswerCount: Int = 0, // Answers given suspiciously fast (parent-side signal only)
+    // Local-only JSON list of missed questions (FEAT-1798759301001). NULL = details unavailable.
+    val missedQuestionsJson: String? = null
 )
 
 @Serializable

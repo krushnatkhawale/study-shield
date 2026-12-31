@@ -38,6 +38,11 @@ class MobileQuizFlowEvidenceTest {
             scenario.returnResult(result)
             success.message("result", result)
             success.capture("result-received")
+
+            // FEAT-1798759301001: the same child's Result Details.
+            scenario.openResultDetailsForSameChild(LiveQuizBridge.enabled())
+            SystemUiReadiness.awaitReady()
+            success.capture("result-detail-perfect")
         } finally {
             scenario.close()
         }

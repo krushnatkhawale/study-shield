@@ -110,7 +110,9 @@ class ScreenEvidenceTest(unittest.TestCase):
             se.selected_tests(self.root, self.config, "tv"),
         )
         files = list(self.out.rglob("*.png"))
-        self.assertEqual(5, len(files))
+        # 3 mobile (including result-detail-perfect) + 2 TV screenshots of this flow.
+        self.assertEqual(6, len(files))
+        self.assertEqual(1, sum(1 for p in files if p.name.endswith("__mobile__result-detail-perfect.png") or "result-detail-perfect" in p.name))
         for p in files:
             self.assertIn(FLOW, p.name)
             self.assertNotIn(SECOND, str(p))

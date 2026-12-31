@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaushalya.interrupter.R
 import com.kaushalya.interrupter.data.KidProfile
+import com.kaushalya.interrupter.data.MissedQuestionsView
+import com.kaushalya.interrupter.data.missedQuestionsView
 import com.kaushalya.interrupter.data.QuizResult
 import com.kaushalya.interrupter.data.SessionManager
 import java.text.SimpleDateFormat
@@ -373,7 +375,7 @@ private fun ResultCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ResultDetailContent(
+internal fun ResultDetailContent(
     result: QuizResult,
     viewModel: SessionResultViewModel,
     photoUri: String? = null,
@@ -502,6 +504,10 @@ private fun ResultDetailContent(
             }
 
             item {
+                MissedQuestionsSection(result)
+            }
+
+            item {
                 val syncStatusText = when (result.syncStatus) {
                     1 -> stringResource(R.string.synced_to_cloud)
                     2 -> stringResource(R.string.sync_failed_retry)
@@ -550,5 +556,66 @@ private fun ResultDetailRow(label: String, value: String) {
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
         Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** FEAT-1798759301001: plain-words list of the questions this child missed. */
+@Composable
+private fun MissedQuestionsSection(result: QuizResult) {
+    val child = result.childName
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
+            when (val view = missedQuestionsView(result)) {
+                is MissedQuestionsView.Missed -> {
+                    Text(
+                        stringResource(R.string.missed_questions_heading),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        if (view.missedCount == 1) stringResource(R.string.missed_questions_one, child)
+                        else stringResource(R.string.missed_questions_many, child, view.missedCount),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    view.entries.forEach { entry ->
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            stringResource(R.string.missed_question_number, entry.questionNumber),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(entry.question, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            stringResource(R.string.missed_question_child_answer, child, entry.childAnswer),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFC62828)
+                        )
+                        Text(
+                            stringResource(R.string.missed_question_correct_answer, entry.correctAnswer),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF2E7D32)
+                        )
+                    }
+                    if (view.partial) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            stringResource(R.string.missed_questions_partial, view.entries.size, view.missedCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                MissedQuestionsView.NothingMissed -> Text(
+                    stringResource(R.string.missed_questions_none, child),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                MissedQuestionsView.Unavailable -> Text(
+                    stringResource(R.string.missed_questions_unavailable),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

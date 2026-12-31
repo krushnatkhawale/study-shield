@@ -70,7 +70,12 @@ class QuizResultRepository private constructor(context: Context) {
                 // their authoritative copy lives on the backend and is pulled back on the next
                 // fetch (inserted without re-syncing), so keeping the local offline copy would
                 // just clutter the device and risk double counting.
-                if (result.mode == "offline") {
+                // An offline row that holds local-only missed-question details is kept once the
+                // server stored it with an id: the next fetch sees that backendId and does not
+                // insert a second copy, and the details survive. Without a usable id, keep the
+                // existing deletion rather than risk duplicates.
+                val keepsLocalDetails = result.missedQuestionsJson != null && backendId != null
+                if (result.mode == "offline" && !keepsLocalDetails) {
                     quizResultDao.deleteResult(result)
                 }
                 Log.d("QuizResultRepository", "Synced result ${result.id}")
