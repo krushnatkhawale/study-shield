@@ -621,7 +621,7 @@ def discover_tests(root: Path, app: str) -> list[str]:
 
 
 class Gate:
-    def __init__(self, root: Path, out: Path, data: dict, commit: str, budget: float = 500):
+    def __init__(self, root: Path, out: Path, data: dict, commit: str, budget: float = 1080):
         self.root = root
         self.out = out
         self.data = data

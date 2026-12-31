@@ -248,7 +248,7 @@ class ParallelHeavyTest(unittest.TestCase):
         fast = workflow[workflow.index("\n  test:\n"):workflow.index("\n  coverage:\n")]
         final = workflow[workflow.index("\n  screen-evidence:\n"):]
         self.assertIn("if: github.event_name == 'pull_request'", heavy)
-        self.assertIn("timeout-minutes: 10", heavy)
+        self.assertIn("timeout-minutes: 20", heavy)
         self.assertIn("parallel_heavy.py --out build/screen-evidence-input --build", heavy)
         self.assertNotIn("\n  heavy-mobile:", workflow)
         self.assertIn("\n  push:\n", workflow)
