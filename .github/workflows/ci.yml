@@ -29,7 +29,7 @@ jobs:
       - name: Test screen evidence selection and reporting
         if: always() && steps.tests.conclusion != 'skipped' && steps.tests.conclusion != 'cancelled'
         run: |
-          python3 -m pip install --user pillow==11.1.0 || python3 -m pip install --user --break-system-packages pillow==11.1.0
+          bash .github/screen-evidence/install_pillow.sh
           python3 -m unittest discover -s .github/screen-evidence -p 'test_*.py' -v
       - name: Upload preview screenshot reports
         if: always()
@@ -144,7 +144,7 @@ jobs:
         run: ./gradlew :mobile:assembleDebug :mobile:assembleDebugAndroidTest
 
       - name: Install Pillow for screenshot checks
-        run: python3 -m pip install --user pillow==11.1.0 || python3 -m pip install --user --break-system-packages pillow==11.1.0
+        run: bash .github/screen-evidence/install_pillow.sh
 
       - name: Enable KVM
         run: |
@@ -161,6 +161,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          pre-emulator-launch-script: adb start-server
           script: python3 .github/screen-evidence/screen_evidence.py run --app mobile --out build/screen-evidence-input
 
       - name: Upload mobile test output
@@ -203,7 +204,7 @@ jobs:
           path: build/screen-evidence-input/mobile
 
       - name: Install Pillow for screenshot checks
-        run: python3 -m pip install --user pillow==11.1.0 || python3 -m pip install --user --break-system-packages pillow==11.1.0
+        run: bash .github/screen-evidence/install_pillow.sh
 
       - name: Enable KVM
         run: |
@@ -220,6 +221,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          pre-emulator-launch-script: adb start-server
           script: adb shell wm size 1920x1080 && adb shell wm density 240 && python3 .github/screen-evidence/screen_evidence.py run --app tv --out build/screen-evidence-input --previous build/screen-evidence-input
 
       - name: Upload tv test output
@@ -252,7 +254,7 @@ jobs:
           path: build/screen-evidence-input/tv
       - name: Check whether mobile must receive a TV result
         id: replay
-        run: python3 .github/screen-evidence/screen_evidence.py needs-replay --github-output "$GITHUB_OUTPUT"
+        run: python3 .github/screen-evidence/screen_evidence.py needs-replay --previous build/screen-evidence-input --github-output "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v4
         if: steps.replay.outputs.needed == 'true'
         with:
@@ -283,10 +285,17 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          pre-emulator-launch-script: adb start-server
           script: python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final
-      - name: Keep mobile output when no cross-app flow is selected
+      - name: Record replay result without an emulator
         if: steps.replay.outputs.needed == 'false'
-        run: python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final
+        run: python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final --no-device
+      - name: Record failed replay if the emulator did not produce a report
+        if: steps.replay.outputs.needed == 'true' && !cancelled()
+        run: |
+          if [ ! -f build/screen-evidence-final/mobile/run.json ]; then
+            python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final --no-device
+          fi
       - name: Upload final mobile output
         if: always()
         uses: actions/upload-artifact@v4
@@ -303,7 +312,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Pillow
-        run: python3 -m pip install --user pillow==11.1.0 || python3 -m pip install --user --break-system-packages pillow==11.1.0
+        run: bash .github/screen-evidence/install_pillow.sh
       - name: Download mobile output
         uses: actions/download-artifact@v4
         continue-on-error: true

@@ -564,6 +564,51 @@ def read_object(path: Path):
         return None
 
 
+def replay_problem(root: Path, data: dict, previous: Path, flow: str, commit: str):
+    """Return why mobile cannot replay this flow, without accessing a device."""
+    initial = previous / "mobile"
+    tv_base = previous / "tv" / "evidence" / flow
+    tv_result = read_object(tv_base / "result.json")
+    mobile_command = read_object(initial / "evidence" / flow / "command.json")
+    tv_command = read_object(tv_base / "command.json")
+    problem = None
+
+    if tv_result is None:
+        problem = "TV result is missing or invalid; mobile replay did not use a fallback fixture"
+    elif mobile_command is None or tv_command is None:
+        problem = "mobile or TV command is missing; cannot verify the TV result"
+    else:
+        names = {
+            "mobile command": mobile_command.get("kidName"),
+            "TV command": tv_command.get("kidName"),
+            "TV result": tv_result.get("kidName"),
+        }
+        expected = names["mobile command"]
+        if not isinstance(expected, str) or not expected or any(n != expected for n in names.values()):
+            problem = f"kidName differs; cannot return TV result to mobile: {names}"
+
+    for app, directory in (("mobile", initial), ("tv", previous / "tv")):
+        if problem:
+            break
+        gate = read_object(directory / "run.json")
+        spec = data["flows"][flow]["apps"].get(app)
+        if gate is None or not spec:
+            problem = f"{app} heavy gate or flow test is missing; cannot replay mobile"
+            break
+        if gate.get("commit") != commit:
+            problem = f"{app} heavy gate ran on a different commit: {gate.get('commit')}"
+            break
+        if app == "tv":
+            key = spec["testClass"] + "#" + spec["testMethod"]
+            if read_tests(directory / "test-results").get(key) != "passed":
+                problem = f"TV UI test did not pass: {key}"
+
+    spec = data["flows"][flow]["apps"].get("mobile")
+    if not problem and (not spec or test_kind(root, "mobile", spec) != "ui"):
+        problem = "no matching mobile UI test for replay"
+    return problem
+
+
 def replay_mobile(args) -> int:
     """Run mobile cross-app tests again using only the results returned by TV."""
     root = Path(args.root).resolve()
@@ -604,48 +649,17 @@ def replay_mobile(args) -> int:
             tv_result_path = tv_base / "result.json"
             tv_result = read_object(tv_result_path)
             mobile_command = read_object(flow_base / "command.json")
-            tv_command = read_object(tv_base / "command.json")
-            problem = None
-
-            if tv_result is None:
-                problem = "TV result is missing or invalid; mobile replay did not use a fallback fixture"
-            elif mobile_command is None or tv_command is None:
-                problem = "mobile or TV command is missing; cannot verify the TV result"
-            else:
-                names = {
-                    "mobile command": mobile_command.get("kidName"),
-                    "TV command": tv_command.get("kidName"),
-                    "TV result": tv_result.get("kidName"),
-                }
-                expected = names["mobile command"]
-                if not isinstance(expected, str) or not expected or any(n != expected for n in names.values()):
-                    problem = f"kidName differs; cannot return TV result to mobile: {names}"
-
-            for app, directory in (("mobile", initial), ("tv", previous / "tv")):
-                if problem:
-                    break
-                gate = read_object(directory / "run.json")
-                spec = data["flows"][flow]["apps"].get(app)
-                if gate is None or not spec:
-                    problem = f"{app} heavy gate or flow test is missing; cannot replay mobile"
-                    break
-                if gate.get("commit") != commit:
-                    problem = f"{app} heavy gate ran on a different commit: {gate.get('commit')}"
-                    break
-                if app == "tv":
-                    key = spec["testClass"] + "#" + spec["testMethod"]
-                    if read_tests(directory / "test-results").get(key) != "passed":
-                        problem = f"TV UI test did not pass: {key}"
-
+            problem = replay_problem(root, data, previous, flow, commit)
             spec = data["flows"][flow]["apps"].get("mobile")
-            if not problem and (not spec or test_kind(root, "mobile", spec) != "ui"):
-                problem = "no matching mobile UI test for replay"
+            if not problem and getattr(args, "no_device", False):
+                problem = "mobile replay ran without a device; cannot return TV result to mobile"
 
             initial_evidence = flow_base
 
             if not problem:
                 transferred = f"/data/local/tmp/study-shield-{flow}-result.json"
                 replay = out / "replay"
+                transferred_to_device = False
                 shutil.rmtree(replay, ignore_errors=True)
                 try:
                     devices = command(["adb", "devices"], check=True, capture_output=True).stdout
@@ -661,6 +675,8 @@ def replay_mobile(args) -> int:
                     shutil.rmtree(additional, ignore_errors=True)
                     shutil.rmtree(results, ignore_errors=True)
                     subprocess.run(["adb", "shell", "rm", "-rf", device_dir], check=True)
+                    # A failed push may still write part of the file.
+                    transferred_to_device = True
                     subprocess.run(["adb", "push", str(tv_result_path), transferred], check=True)
                     subprocess.run(["adb", "shell", "chmod", "644", transferred], check=True)
 
@@ -727,8 +743,12 @@ def replay_mobile(args) -> int:
                 except (OSError, subprocess.CalledProcessError, RuntimeError) as e:
                     problem = f"mobile replay unable to run: {e}"
                 finally:
-                    subprocess.run(["adb", "shell", "rm", "-f", transferred],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if transferred_to_device:
+                        try:
+                            subprocess.run(["adb", "shell", "rm", "-f", transferred],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        except OSError as e:
+                            print(f"mobile: {flow}: could not clean up transferred result: {e}", file=sys.stderr)
                     shutil.rmtree(replay, ignore_errors=True)
 
             if problem:
@@ -770,10 +790,24 @@ def select(args) -> int:
 def needs_replay(args) -> int:
     root = Path(args.root).resolve()
     data = load(Path(args.config) if args.config else root / DEFAULT_CONFIG)
-    needed = bool(cross_flows(data))
+    flows = cross_flows(data)
+    needed = bool(flows)
+    if needed and getattr(args, "previous", None):
+        previous = Path(args.previous).resolve()
+        commit = args.commit or git_commit(root)
+        problems = {f: replay_problem(root, data, previous, f, commit) for f in flows}
+        for flow, problem in problems.items():
+            if problem:
+                print(f"mobile: {flow}: {problem}")
+        needed = any(problem is None for problem in problems.values())
     with open(args.github_output, "a", encoding="utf-8") as f:
         f.write("needed=" + ("true" if needed else "false") + "\n")
-    print("Mobile result replay is required." if needed else "No cross-app flow was selected.")
+    if needed:
+        print("Mobile result replay is required.")
+    elif flows:
+        print("No valid TV result is available; recording the failed replay without starting an emulator.")
+    else:
+        print("No cross-app flow was selected.")
     return 0
 
 
@@ -796,12 +830,16 @@ def main() -> int:
 
     p = sub.add_parser("replay")
     p.add_argument("--previous", required=True)
+    p.add_argument("--no-device", action="store_true",
+                   help="record replay failures without accessing any device")
     p.add_argument("--out", required=True)
     p.add_argument("--commit")
     p.set_defaults(func=replay_mobile)
 
     p = sub.add_parser("needs-replay")
     p.add_argument("--github-output", required=True)
+    p.add_argument("--previous")
+    p.add_argument("--commit")
     p.set_defaults(func=needs_replay)
 
     p = sub.add_parser("report")

@@ -468,6 +468,134 @@ class MobileResultReplayTest(unittest.TestCase):
             se.needs_replay(args)
         self.assertEqual(["needed=false", "needed=true"], output.read_text().splitlines())
 
+    def decision(self):
+        from unittest import mock
+        self.save_config()
+        output = self.base / "replay-decision"
+        output.write_text("")
+        args = argparse.Namespace(root=str(self.root), config=None, github_output=str(output),
+                                  previous=str(self.inputs), commit=COMMIT)
+        with mock.patch.object(se, "command", side_effect=AssertionError("preflight accessed a device")), \
+             mock.patch.object(se.subprocess, "run", side_effect=AssertionError("preflight ran a subprocess")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, se.needs_replay(args))
+        return output.read_text().strip()
+
+    def replay_with_adb(self, devices=None, error=None, no_device=False):
+        from types import SimpleNamespace
+        from unittest import mock
+        self.save_config()
+        self.final = self.base / "final"
+        calls = []
+
+        def fake(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd == ["adb", "devices"]:
+                if error:
+                    raise error
+                return SimpleNamespace(returncode=0, stdout=devices)
+            raise AssertionError(f"unexpected subprocess: {cmd}")
+
+        args = argparse.Namespace(root=str(self.root), config=None, previous=str(self.inputs),
+                                  out=str(self.final), commit=COMMIT, no_device=no_device)
+        with mock.patch.object(se.subprocess, "run", side_effect=fake), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = se.replay_mobile(args)
+        return code, calls
+
+    def test_preflight_starts_emulator_only_for_valid_tv_result(self):
+        self.prepare_tv_result()
+        self.assertEqual("needed=true", self.decision())
+        p = self.inputs / "tv/evidence" / FLOW / "result.json"
+        original = p.read_text()
+        p.write_text("not json")
+        self.assertEqual("needed=false", self.decision())
+        p.write_text(original)
+        self.write_tests("tv", [])
+        self.assertEqual("needed=false", self.decision())
+
+    def test_earlier_gates_without_artifacts_skip_adb_and_fail_report(self):
+        shutil.rmtree(self.inputs / "mobile")
+        shutil.rmtree(self.inputs / "tv")
+        self.assertEqual("needed=false", self.decision())
+        code, calls = self.replay_with_adb(no_device=True)
+        self.assertEqual(1, code)
+        self.assertEqual([], calls)
+        state = json.loads((self.final / "mobile/run.json").read_text())
+        self.assertEqual("failed", state["resultReplay"][FLOW]["status"])
+        self.assertEqual([], list((self.final / "mobile").rglob("result.json")))
+        args = argparse.Namespace(
+            root=str(self.root), config=None, inputs=str(self.final), out=str(self.out),
+            commit=COMMIT, artifact="screen-evidence", summary=None,
+            require_heavy_gates=True, require_result_replay=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = se.report(args)
+        data = json.loads((self.out / "report.json").read_text())
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "TV result is missing or invalid")
+
+    def test_missing_tv_result_never_calls_adb_even_if_device_exists(self):
+        (self.inputs / "tv/evidence" / FLOW / "result.json").unlink()
+        self.assertEqual("needed=false", self.decision())
+        code, calls = self.replay_with_adb(devices="List of devices attached\nemulator-5554\tdevice\n")
+        self.assertEqual(1, code)
+        self.assertEqual([], calls)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "TV result is missing")
+
+    def test_unavailable_device_only_checks_devices_and_fails(self):
+        import subprocess
+        self.prepare_tv_result()
+        cases = [
+            {"devices": "List of devices attached\n"},
+            {"devices": "List of devices attached\nemulator-5554\toffline\n"},
+            {"devices": "List of devices attached\nemulator-5554\tunauthorized\n"},
+            {"error": FileNotFoundError("adb not found")},
+            {"error": subprocess.CalledProcessError(1, ["adb", "devices"])},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                code, calls = self.replay_with_adb(**case)
+                self.assertEqual(1, code)
+                self.assertEqual([["adb", "devices"]], calls)
+                code, data = self.final_report()
+                self.assertEqual(1, code)
+                self.assert_mobile_missing(data, "mobile replay unable to run")
+
+    def test_no_device_mode_never_calls_adb_with_valid_result(self):
+        self.prepare_tv_result()
+        code, calls = self.replay_with_adb(
+            devices="List of devices attached\nemulator-5554\tdevice\n", no_device=True)
+        self.assertEqual(1, code)
+        self.assertEqual([], calls)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "without a device")
+
+    def test_workflow_uses_pillow_wheels_and_checks_results_before_emulator(self):
+        import re
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        installer = (REPO / ".github/screen-evidence/install_pillow.sh").read_text()
+        self.assertEqual(4, workflow.count("bash .github/screen-evidence/install_pillow.sh"))
+        self.assertNotIn("pillow==11.1.0", workflow + installer)
+        installs = re.findall(r"python3 -m pip install [^\n]+", installer)
+        self.assertEqual(2, len(installs))
+        for line in installs:
+            self.assertIn("--only-binary=:all:", line)
+            self.assertIn("pillow==13.0.0", line)
+        replay = workflow[workflow.index("\n  heavy-mobile-result:\n"):workflow.index("\n  screen-evidence:\n")]
+        self.assertLess(
+            replay.index("name: screen-evidence-raw-tv"),
+            replay.index("needs-replay --previous build/screen-evidence-input"))
+        self.assertLess(
+            replay.index("needs-replay --previous build/screen-evidence-input"),
+            replay.index("uses: reactivecircus/android-emulator-runner@v2"))
+        self.assertIn(
+            "screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final --no-device",
+            replay)
+
     def test_workflow_replays_mobile_after_tv_before_final_report(self):
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
         start = workflow.index("\n  heavy-mobile-result:\n")
