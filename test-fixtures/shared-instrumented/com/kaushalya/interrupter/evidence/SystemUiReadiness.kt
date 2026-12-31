@@ -10,7 +10,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 
 /** Waits for the emulator's System UI without stopping the System UI process. */
 object SystemUiReadiness {
-    private const val ANR_WINDOW = "Application Not Responding: com.android.systemui"
+    // Android uses "system" for its system server, separately from System UI.
+    private val ANR_WINDOW = Regex(
+        """Application Not Responding: (?:com\.android\.systemui|system)(?=$|[}\s,:])"""
+    )
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     private fun shell(command: String): String =
@@ -19,12 +22,12 @@ object SystemUiReadiness {
         ).use { it.readBytes().toString(Charsets.UTF_8) }
 
     fun hasSystemUiDialog(): Boolean =
-        shell("dumpsys -t 5 window windows").contains(ANR_WINDOW)
+        ANR_WINDOW.containsMatchIn(shell("dumpsys -t 5 window windows"))
 
     @Suppress("DEPRECATION")
     fun dismissSystemUiDialog(): Boolean {
         if (!hasSystemUiDialog()) return false
-        Log.w("SystemUiReadiness", "System UI isn't responding; selecting Wait to dismiss the dialog.")
+        Log.w("SystemUiReadiness", "Android system or System UI isn't responding; selecting Wait to dismiss the dialog.")
         val ui = instrumentation.uiAutomation
         if (Build.VERSION.SDK_INT >= 34) ui.clearCache()
         val root = ui.rootInActiveWindow ?: return false
@@ -65,8 +68,12 @@ object SystemUiReadiness {
         var reason = "System UI did not respond"
         while (SystemClock.uptimeMillis() < end) {
             val windows = shell("dumpsys -t 5 window windows")
-            if (windows.contains(ANR_WINDOW)) {
-                reason = "System UI isn't responding dialog is showing"
+            if (ANR_WINDOW.containsMatchIn(windows)) {
+                reason = if (ANR_WINDOW.findAll(windows).any { it.value == "Application Not Responding: system" }) {
+                    "Process system isn't responding dialog is showing"
+                } else {
+                    "System UI isn't responding dialog is showing"
+                }
                 dismissSystemUiDialog()
             } else if (windows.isBlank()) {
                 reason = "window manager returned no windows"

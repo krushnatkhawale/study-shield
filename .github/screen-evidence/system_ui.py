@@ -2,11 +2,23 @@
 """Check emulator System UI readiness and dismiss its ANR dialog."""
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
 ANR_WINDOW = "Application Not Responding: com.android.systemui"
+SYSTEM_ANR_WINDOW = "Application Not Responding: system"
+
+
+def anr_windows(windows: str) -> set[str]:
+    # "system" is the Android system server, separate from System UI.
+    return set(re.findall(
+        r"Application Not Responding: (?:com\.android\.systemui|system)(?=$|[}\s,:])",
+        windows,
+    ))
+
+
 DUMP_PATH = "/data/local/tmp/study-shield-systemui.xml"
 
 
@@ -60,8 +72,10 @@ def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0):
     while time.monotonic() < end:
         try:
             windows = run("dumpsys", "-t", "5", "window", "windows").stdout
-            if ANR_WINDOW in windows:
-                reason = "System UI isn't responding dialog is showing"
+            dialogs = anr_windows(windows)
+            if dialogs:
+                reason = ("Process system isn't responding dialog is showing"
+                          if SYSTEM_ANR_WINDOW in dialogs else "System UI isn't responding dialog is showing")
                 log(f"[{app}] {reason}; selecting Wait to dismiss it.")
                 run("rm", "-f", DUMP_PATH)
                 try:
@@ -71,7 +85,7 @@ def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0):
                     if point is not None:
                         # Recheck that the same dialog still owns the screen before tapping.
                         current = run("dumpsys", "-t", "5", "window", "windows").stdout
-                        if ANR_WINDOW in current:
+                        if anr_windows(current) == dialogs:
                             run("input", "tap", str(point[0]), str(point[1]))
                 finally:
                     # Cleanup should not mask the readiness result.
@@ -95,7 +109,7 @@ def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0):
                     if (probe.returncode == 0 and "com.android.systemui/" in out
                             and "Dump took " in out and "TIMEOUT" not in out.upper()):
                         current = run("dumpsys", "-t", "5", "window", "windows").stdout
-                        if ANR_WINDOW not in current and valid_windows(current):
+                        if not anr_windows(current) and valid_windows(current):
                             run("cmd", "statusbar", "collapse", check=False)
                             log(f"[{app}] System UI is responsive.")
                             return

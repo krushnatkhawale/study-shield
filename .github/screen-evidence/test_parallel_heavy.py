@@ -198,6 +198,26 @@ class ParallelHeavyTest(unittest.TestCase):
     def test_persistent_system_ui_dialog_prevents_tests(self):
         self.assert_system_ui_blocks_tests("systemui-anr")
 
+    def test_system_process_dialogs_are_dismissed_before_tests(self):
+        code, reported, _ = self.run_gate("system-process-dismiss")
+        self.assertEqual((0, 0), (code, reported), self.logs.getvalue())
+        calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
+        for serial in ("emulator-5554", "emulator-5556"):
+            taps = [c for c in calls if c[1] == serial and c[2] == "shell" and c[3].startswith("input tap ")]
+            self.assertEqual(["input tap 550 580"], [c[3] for c in taps])
+        self.assertIn("Process system isn't responding", self.logs.getvalue())
+
+    def test_persistent_system_process_dialog_prevents_tests(self):
+        self.assert_system_ui_blocks_tests("system-process-anr")
+
+    def test_only_system_and_system_ui_anr_windows_are_dismissed(self):
+        from system_ui import anr_windows
+        for process in ("system", "com.android.systemui"):
+            title = "Application Not Responding: " + process
+            self.assertEqual({title}, anr_windows(f"Window #1 Window{{b u0 {title}}}:"))
+        for process in ("system.other", "com.kaushalya.interrupter", "com.android.systemui.other"):
+            self.assertEqual(set(), anr_windows(f"Window #1 Window{{b u0 Application Not Responding: {process}}}:"))
+
     def test_unresponsive_system_ui_without_dialog_prevents_tests(self):
         self.assert_system_ui_blocks_tests("systemui-unresponsive")
 

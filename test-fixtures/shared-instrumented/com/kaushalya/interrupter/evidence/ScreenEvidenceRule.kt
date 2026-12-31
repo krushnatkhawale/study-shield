@@ -38,6 +38,11 @@ class ScreenEvidenceRule(private val app: String, private val flow: String) : Te
         instrumentation.waitForIdleSync()
         // Allow dialog and window animations to finish before taking the screen.
         Thread.sleep(500)
+        if (step != "failure" && SystemUiReadiness.hasSystemUiDialog()) {
+            SystemUiReadiness.awaitReady()
+            instrumentation.waitForIdleSync()
+            Thread.sleep(500)
+        }
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) {
             "Device did not return a screenshot for $flow/$step"
         }

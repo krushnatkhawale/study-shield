@@ -65,7 +65,48 @@ class TvQuizFlowEvidenceTest {
         }
     }
 
+    private fun dismissDialogIfPresent(): Boolean {
+        if (!SystemUiReadiness.hasSystemUiDialog()) return false
+        SystemUiReadiness.awaitReady()
+        // Wait until Android returns window focus to the TV activity before sending keys.
+        compose.waitUntil(10_000) {
+            var focused = false
+            instrumentation.runOnMainSync {
+                focused = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<MainActivity>()
+                    .any { it.hasWindowFocus() }
+            }
+            focused
+        }
+        return true
+    }
+
+    private fun waitForFocus(condition: () -> Boolean) {
+        var recovered = dismissDialogIfPresent()
+        var lastCheck = android.os.SystemClock.uptimeMillis()
+        fun attempt() {
+            compose.waitUntil(10_000) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastCheck >= 1_000) {
+                    lastCheck = now
+                    if (dismissDialogIfPresent()) recovered = true
+                }
+                condition()
+            }
+        }
+        try {
+            attempt()
+        } catch (e: ComposeTimeoutException) {
+            if (dismissDialogIfPresent()) recovered = true
+            if (!recovered) throw e
+            // Give the existing D-pad flow one more bounded wait after dismissing a dialog.
+            attempt()
+        }
+    }
+
     private fun key(code: Int) {
+        dismissDialogIfPresent()
         instrumentation.sendKeyDownUpSync(code)
         compose.waitForIdle()
     }
@@ -123,7 +164,7 @@ class TvQuizFlowEvidenceTest {
                         // QuizUI requests initial focus only for the first question.
                         // Later questions retain the previous answer's position.
                         // Move back to the first option with the remote control.
-                        compose.waitUntil(10_000) {
+                        waitForFocus {
                             question.options.any { option ->
                                 compose.onAllNodes(isFocused() and hasText(option))
                                     .fetchSemanticsNodes().isNotEmpty()
@@ -144,7 +185,7 @@ class TvQuizFlowEvidenceTest {
                             else -> fail("No answer is focused for question ${index + 1}")
                         }
                     }
-                    compose.waitUntil(10_000) {
+                    waitForFocus {
                         compose.onAllNodes(isFocused() and hasText(question.options.first())).fetchSemanticsNodes().isNotEmpty()
                     }
                     when (val correct = question.options.indexOf(question.answer)) {
@@ -157,10 +198,17 @@ class TvQuizFlowEvidenceTest {
                         }
                         else -> fail("Unexpected answer index $correct for question $index")
                     }
-                    compose.waitUntil(10_000) {
+                    waitForFocus {
                         compose.onAllNodes(isFocused() and hasText(question.answer)).fetchSemanticsNodes().isNotEmpty()
                     }
                     compose.onNode(hasText(question.answer)).assertIsFocused()
+                    if (dismissDialogIfPresent()) {
+                        waitForFocus {
+                            compose.onAllNodes(isFocused() and hasText(question.answer))
+                                .fetchSemanticsNodes().isNotEmpty()
+                        }
+                        compose.onNode(hasText(question.answer)).assertIsFocused()
+                    }
                     key(KeyEvent.KEYCODE_DPAD_CENTER)
                 } catch (e: ComposeTimeoutException) {
                     val tree = try {
