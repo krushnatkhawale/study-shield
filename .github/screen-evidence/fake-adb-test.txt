@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+import hashlib, json, os, shlex, shutil, socket, sys, time
+from pathlib import Path
+
+state = Path(os.environ["FAKE_ADB_STATE"])
+args = sys.argv[1:]
+with (state / "calls.jsonl").open("a") as f:
+    f.write(json.dumps(args) + "\n")
+if len(args) < 3 or args[0] != "-s":
+    sys.exit("adb command did not specify a serial")
+serial, cmd = args[1], args[2:]
+apps = {"emulator-5554": "mobile", "emulator-5556": "tv"}
+if serial not in apps:
+    sys.exit("unknown serial")
+app = apps[serial]
+dev = state / app
+dev.mkdir(exist_ok=True)
+mode = os.environ.get("FAKE_ADB_MODE", "success")
+flow = "quiz-send-play-return"
+fixtures = Path(os.environ["FAKE_ADB_FIXTURES"])
+
+def wait(path, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if path.exists():
+            return path.read_text()
+        time.sleep(.01)
+    raise RuntimeError("timeout waiting for " + str(path))
+
+def request(op, kind, value=None):
+    port = int((dev / "reverse").read_text())
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.settimeout(5)
+        s.sendall((json.dumps({"op": op, "kind": kind, "value": value}) + "\n").encode())
+        response = json.loads(s.makefile().readline())
+    if not response.get("ok"):
+        raise RuntimeError(response.get("error"))
+    return response.get("value")
+
+def emit(f, key, status, detail=""):
+    cls, name = key.split("#")
+    def send(code, stack=""):
+        f.write("INSTRUMENTATION_STATUS: class=" + cls + "\n")
+        f.write("INSTRUMENTATION_STATUS: test=" + name + "\n")
+        if stack:
+            f.write("INSTRUMENTATION_STATUS: stack=" + stack + "\n")
+        f.write("INSTRUMENTATION_STATUS_CODE: " + str(code) + "\n")
+    send(1)
+    send(status, detail)
+
+if cmd[0] == "get-state":
+    if mode == "no-tv" and app == "tv":
+        print("offline")
+    else:
+        print("device")
+elif cmd[0] == "uninstall":
+    pass
+elif cmd[0] == "install":
+    apk = Path(cmd[-1])
+    if not apk.name.endswith("-androidTest.apk"):
+        (dev / "apk").write_text(str(apk))
+elif cmd[0] == "reverse":
+    if cmd[1] != "--remove":
+        (dev / "reverse").write_text(cmd[2].split(":")[1])
+elif cmd[0] == "pull":
+    src = dev / "evidence"
+    if not src.exists():
+        sys.exit(1)
+    shutil.copytree(src, cmd[2])
+elif cmd[0] == "logcat":
+    print("diagnostic log")
+elif cmd[0] == "shell":
+    c = shlex.split(cmd[1])
+    if c[:3] == ["pm", "path", "com.kaushalya.interrupter"]:
+        print("package:/data/app/base.apk")
+    elif c[0] == "sha256sum":
+        print(hashlib.sha256(Path((dev / "apk").read_text()).read_bytes()).hexdigest())
+    elif c[:2] == ["rm", "-rf"]:
+        shutil.rmtree(dev / "evidence", ignore_errors=True)
+    elif c[:2] == ["am", "force-stop"]:
+        pass
+    elif c[:2] == ["am", "instrument"]:
+        opts = {}
+        i = 2
+        while i < len(c):
+            if c[i] == "-e":
+                opts[c[i+1]] = c[i+2]
+                i += 3
+            else:
+                i += 1
+        sys.path.insert(0, os.environ["FAKE_ADB_SCRIPTS"])
+        import parallel_heavy
+        root = Path(os.environ["FAKE_ADB_ROOT"])
+        if "class" in opts:
+            tests = opts["class"].split(",")
+        else:
+            excluded = set(opts.get("notClass", "").split(","))
+            tests = [t for t in parallel_heavy.discover_tests(root, app) if t not in excluded]
+        import io
+        out = io.StringIO()
+        for test in tests:
+            ok = True
+            detail = ""
+            try:
+                if "screenEvidenceBridgePort" in opts:
+                    (dev / "live").write_text("started")
+                    wait(state / ("tv" if app == "mobile" else "mobile") / "live")
+                    if app == "mobile":
+                        command = json.loads((fixtures / "command.json").read_text())
+                        command["sentAt"] = 123456
+                        command = json.dumps(command)
+                        request("send", "command", command)
+                        result = request("receive", "result")
+                    else:
+                        command = request("receive", "command")
+                        if mode == "missing-result":
+                            raise RuntimeError("TV produced no result")
+                        result = json.loads((fixtures / "result.json").read_text())
+                        result["completedAt"] += 12345
+                        if mode == "wrong-kid":
+                            result["kidName"] = "Test Kid Asha"
+                        result = json.dumps(result)
+                        request("send", "result", result)
+                    source = fixtures / "evidence" / app / flow
+                    dest = dev / "evidence" / flow
+                    shutil.copytree(source, dest, dirs_exist_ok=True)
+                    (dest / "command.json").write_text(command)
+                    (dest / "result.json").write_text(result)
+                elif app == "mobile" and test.endswith("#unreachableTvShowsErrorAndSavesNoResult"):
+                    src = fixtures / "evidence" / app / "quiz-setup-tv-unreachable"
+                    shutil.copytree(src, dev / "evidence" / "quiz-setup-tv-unreachable", dirs_exist_ok=True)
+                if mode == "auth-failure" and test.endswith("#checkExistingSession_clears_session_when_valid_explicitly_false"):
+                    ok = False
+                    detail = "java.lang.AssertionError"
+                if mode == "timeout" and app == "mobile" and "screenEvidenceBridgePort" not in opts:
+                    sys.stdout.write(out.getvalue())
+                    sys.stdout.write("INSTRUMENTATION_STATUS: class=com.kaushalya.interrupter.AuthViewModelTest\n")
+                    sys.stdout.write("INSTRUMENTATION_STATUS: test=hanging\n")
+                    sys.stdout.write("INSTRUMENTATION_STATUS_CODE: 1\n")
+                    sys.stdout.flush()
+                    time.sleep(30)
+            except Exception as e:
+                ok = False
+                detail = str(e)
+            emit(out, test, 0 if ok else -2, detail)
+        sys.stdout.write(out.getvalue())
+        sys.stdout.write("INSTRUMENTATION_CODE: -1\n")
+    else:
+        sys.exit("unexpected shell command: " + repr(c))
+else:
+    sys.exit("unexpected adb command: " + repr(cmd))

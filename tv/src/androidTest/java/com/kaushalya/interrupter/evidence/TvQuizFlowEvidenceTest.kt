@@ -53,7 +53,11 @@ class TvQuizFlowEvidenceTest {
 
     @Test
     fun childPlaysQuizWithDpadAndReturnsResult() {
-        val input = QuizFlowFixtures.transferredOrFixture("screenEvidenceCommand", "command.json")
+        val input = if (LiveQuizBridge.enabled()) {
+            LiveQuizBridge.receive("command")
+        } else {
+            QuizFlowFixtures.transferredOrFixture("screenEvidenceCommand", "command.json")
+        }
         val support = TvQuizSupport(input)
         try {
             shell("appops set " + context.packageName + " SYSTEM_ALERT_WINDOW allow")
@@ -108,6 +112,7 @@ class TvQuizFlowEvidenceTest {
             val result = support.awaitResult()
             evidence.message("result", result)
             evidence.capture("quiz-completed")
+            if (LiveQuizBridge.enabled()) LiveQuizBridge.send("result", result)
         } finally {
             support.close()
             instrumentation.runOnMainSync {

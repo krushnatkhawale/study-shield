@@ -27,7 +27,12 @@ class MobileQuizFlowEvidenceTest {
             success.message("command", scenario.receivedCommand!!)
             success.capture("quiz-sent")
 
-            val result = QuizFlowFixtures.transferredOrFixture("screenEvidenceResult", "result.json")
+            val result = if (LiveQuizBridge.enabled()) {
+                LiveQuizBridge.send("command", scenario.receivedCommand!!)
+                LiveQuizBridge.receive("result")
+            } else {
+                QuizFlowFixtures.transferredOrFixture("screenEvidenceResult", "result.json")
+            }
             scenario.returnResult(result)
             success.message("result", result)
             success.capture("result-received")

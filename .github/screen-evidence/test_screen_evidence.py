@@ -574,42 +574,17 @@ class MobileResultReplayTest(unittest.TestCase):
         self.assertEqual(1, code)
         self.assert_mobile_missing(data, "without a device")
 
-    def test_workflow_uses_pillow_wheels_and_checks_results_before_emulator(self):
+    def test_workflow_uses_pillow_wheels(self):
         import re
         workflow = (REPO / ".github/workflows/ci.yml").read_text()
         installer = (REPO / ".github/screen-evidence/install_pillow.sh").read_text()
-        self.assertEqual(4, workflow.count("bash .github/screen-evidence/install_pillow.sh"))
+        self.assertEqual(2, workflow.count("bash .github/screen-evidence/install_pillow.sh"))
         self.assertNotIn("pillow==11.1.0", workflow + installer)
-        installs = re.findall(r"python3 -m pip install [^\n]+", installer)
+        installs = [line for line in installer.splitlines() if "python3 -m pip install" in line]
         self.assertEqual(2, len(installs))
         for line in installs:
             self.assertIn("--only-binary=:all:", line)
             self.assertIn("pillow==13.0.0", line)
-        replay = workflow[workflow.index("\n  heavy-mobile-result:\n"):workflow.index("\n  screen-evidence:\n")]
-        self.assertLess(
-            replay.index("name: screen-evidence-raw-tv"),
-            replay.index("needs-replay --previous build/screen-evidence-input"))
-        self.assertLess(
-            replay.index("needs-replay --previous build/screen-evidence-input"),
-            replay.index("uses: reactivecircus/android-emulator-runner@v2"))
-        self.assertIn(
-            "screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final --no-device",
-            replay)
-
-    def test_workflow_replays_mobile_after_tv_before_final_report(self):
-        workflow = (REPO / ".github/workflows/ci.yml").read_text()
-        start = workflow.index("\n  heavy-mobile-result:\n")
-        end = workflow.index("\n  screen-evidence:\n")
-        replay = workflow[start:end]
-        final = workflow[end:]
-        self.assertIn("needs: [heavy-mobile, heavy-tv]", replay)
-        self.assertIn("name: screen-evidence-raw-tv", replay)
-        self.assertIn("screen_evidence.py replay --previous build/screen-evidence-input", replay)
-        self.assertIn("needs: [heavy-mobile, heavy-tv, heavy-mobile-result]", final)
-        self.assertIn("name: screen-evidence-final-mobile", final)
-        self.assertNotIn("name: screen-evidence-raw-mobile", final)
-        self.assertIn("--require-result-replay", final)
-
 
 
 if __name__ == "__main__":

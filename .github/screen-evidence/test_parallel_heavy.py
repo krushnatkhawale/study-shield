@@ -1,0 +1,201 @@
+import argparse
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import parallel_heavy as ph
+import screen_evidence as se
+import test_screen_evidence as base
+
+COMMIT, FLOW, REPO = base.COMMIT, base.FLOW, base.REPO
+
+
+
+class ParallelHeavyTest(unittest.TestCase):
+    setUp = base.ScreenEvidenceTest.setUp
+    save_config = base.ScreenEvidenceTest.save_config
+    write_tests = base.ScreenEvidenceTest.write_tests
+    populate = base.ScreenEvidenceTest.populate
+    rows = base.ScreenEvidenceTest.rows
+
+    def run_gate(self, mode="success"):
+        state = self.base / "adb-state"
+        state.mkdir()
+        binary = self.base / "bin"
+        binary.mkdir()
+        adb = binary / "adb"
+        adb.write_text((REPO / ".github/screen-evidence/fake-adb-test.txt").read_text())
+        adb.chmod(0o755)
+        fixtures = self.base / "fixtures"
+        fixtures.mkdir()
+        for name in ("command.json", "result.json"):
+            shutil.copy(REPO / "test-fixtures/quiz-flow" / name, fixtures / name)
+        for app in se.APPS:
+            shutil.copytree(self.inputs / app / "evidence", fixtures / "evidence" / app)
+            for test in (False, True):
+                base = self.root / app / "build/outputs/apk"
+                if test:
+                    base /= "androidTest"
+                base /= "debug"
+                base.mkdir(parents=True)
+                name = app + ("-androidTest.apk" if test else ".apk")
+                (base / name).write_text(app + name)
+                (base / "output-metadata.json").write_text(json.dumps({
+                    "applicationId": ph.PACKAGE + (".test" if test else ""),
+                    "elements": [{"outputFile": name}],
+                }))
+        self.adb_state = state
+        self.parallel_out = self.base / "parallel"
+        env = {
+            "PATH": str(binary) + os.pathsep + os.environ["PATH"],
+            "FAKE_ADB_STATE": str(state),
+            "FAKE_ADB_MODE": mode,
+            "FAKE_ADB_FIXTURES": str(fixtures),
+            "FAKE_ADB_SCRIPTS": str(REPO / ".github/screen-evidence"),
+            "FAKE_ADB_ROOT": str(self.root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        self.gate = ph.Gate(self.root, self.parallel_out, self.config, COMMIT)
+        original = ph.Instrumentation.start
+
+        def start(run, timeout, bridge=None):
+            return original(run, 1 if mode == "timeout" and run.phase == "remaining" and run.app == "mobile" else timeout, bridge)
+
+        self.logs = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(ph.Instrumentation, "start", start), \
+             contextlib.redirect_stdout(self.logs), contextlib.redirect_stderr(self.logs):
+            code = self.gate.run_tests()
+        self.save_config()
+        args = argparse.Namespace(
+            root=str(self.root), config=None, inputs=str(self.parallel_out), out=str(self.out),
+            commit=COMMIT, artifact="screen-evidence", summary=None,
+            require_heavy_gates=True, require_result_replay=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            reported = se.report(args)
+        return code, reported, json.loads((self.out / "report.json").read_text())
+
+    def test_live_exchange_runs_all_tests_on_separate_emulators(self):
+        code, reported, data = self.run_gate()
+        self.assertEqual((0, 0), (code, reported), self.logs.getvalue() + str(data))
+        mobile = se.read_tests(self.parallel_out / "mobile/test-results")
+        tv = se.read_tests(self.parallel_out / "tv/test-results")
+        self.assertEqual(23, len(mobile))
+        self.assertEqual(1, len(tv))
+        self.assertEqual({"passed"}, set(mobile.values()) | set(tv.values()))
+        for app, serial in (("mobile", "emulator-5554"), ("tv", "emulator-5556")):
+            apk = Path((self.adb_state / app / "apk").read_text())
+            self.assertEqual(app + ".apk", apk.name)
+            self.assertEqual(serial, json.loads((self.parallel_out / app / "run.json").read_text())["serial"])
+            self.assertEqual("captured", self.rows(data)[(FLOW, app)]["status"])
+        for line in (self.adb_state / "calls.jsonl").read_text().splitlines():
+            call = json.loads(line)
+            self.assertEqual("-s", call[0], call)
+            self.assertIn(call[1], ("emulator-5554", "emulator-5556"))
+        result = json.loads((self.parallel_out / "mobile/run.json").read_text())["resultReplay"][FLOW]
+        self.assertEqual("Test Kid Rohan", result["kidName"])
+        self.assertEqual("live", result["transport"])
+
+    def assert_exchange_failed(self, mode):
+        code, reported, data = self.run_gate(mode)
+        self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
+        self.assertEqual("missing", self.rows(data)[(FLOW, "mobile")]["status"])
+        result = json.loads((self.parallel_out / "mobile/run.json").read_text())["resultReplay"][FLOW]
+        self.assertEqual("failed", result["status"])
+        self.assertFalse((self.parallel_out / "mobile/evidence" / FLOW / "result.json").exists())
+        # The cross-app test is never rerun with fixture data.
+        calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
+        remaining = [c for c in calls if c[2] == "shell" and "am instrument" in c[3]
+                     and "screenEvidenceBridgePort" not in c[3]]
+        self.assertEqual(1, len(remaining))
+        self.assertNotIn("parentSendsQuizAndReceivesResultForSameChild", remaining[0][3])
+        self.assertIn("unreachableTvShowsErrorAndSavesNoResult", remaining[0][3])
+
+    def test_missing_tv_result_fails_without_fallback(self):
+        self.assert_exchange_failed("missing-result")
+
+    def test_different_child_result_fails_without_fallback(self):
+        self.assert_exchange_failed("wrong-kid")
+
+    def test_authentication_failure_remains_a_failure(self):
+        code, reported, data = self.run_gate("auth-failure")
+        self.assertEqual((1, 1), (code, reported))
+        tests = se.read_tests(self.parallel_out / "mobile/test-results")
+        self.assertEqual(23, len(tests))
+        key = "com.kaushalya.interrupter.AuthViewModelTest#checkExistingSession_clears_session_when_valid_explicitly_false"
+        self.assertEqual("failed", tests[key])
+        self.assertFalse(data["success"])
+
+    def test_timeout_records_failure_and_diagnostics(self):
+        code, reported, data = self.run_gate("timeout")
+        self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
+        self.assertIn("timed out", self.logs.getvalue())
+        tests = se.read_tests(self.parallel_out / "mobile/test-results")
+        self.assertEqual("failed", tests["com.kaushalya.interrupter.AuthViewModelTest#hanging"])
+        self.assertTrue((self.parallel_out / "mobile/logs/remaining-logcat.txt").exists())
+
+    def test_missing_emulator_installs_and_runs_nothing(self):
+        with self.assertRaisesRegex(RuntimeError, "tests were not started"):
+            self.run_gate("no-tv")
+        calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
+        self.assertEqual({"get-state"}, {c[2] for c in calls})
+
+    def test_both_emulators_start_in_parallel_and_log_readiness(self):
+        emulators = ph.Emulators(self.base)
+        barrier = threading.Barrier(2, timeout=5)
+        logs = io.StringIO()
+
+        def boot(app):
+            barrier.wait()
+            ph.log(f"{ph.label(app)} emulator has started.")
+
+        with mock.patch.object(emulators, "prepare"), mock.patch.object(emulators, "boot", side_effect=boot), \
+             contextlib.redirect_stdout(logs):
+            emulators.start()
+        text = logs.getvalue()
+        self.assertIn("Mobile emulator has started.", text)
+        self.assertIn("TV emulator has started.", text)
+        self.assertTrue(text.rstrip().endswith("Both mobile and TV emulators are up."))
+
+    def test_failed_emulator_boot_prevents_tests(self):
+        avd = self.base / "main-out"
+        with mock.patch.object(sys, "argv", ["parallel_heavy.py", "--root", str(self.root), "--out", str(avd)]), \
+             mock.patch.object(se, "git_commit", return_value=COMMIT), \
+             mock.patch.object(ph.Emulators, "prepare"), \
+             mock.patch.object(ph.Emulators, "stop"), \
+             mock.patch.object(ph.Emulators, "boot", side_effect=RuntimeError("TV boot failed")), \
+             mock.patch.object(ph.Gate, "run_tests") as tests, \
+             mock.patch.object(ph.signal, "signal"), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.save_config()
+            self.assertEqual(1, ph.main())
+        tests.assert_not_called()
+        for app in se.APPS:
+            state = json.loads((avd / app / "run.json").read_text())
+            self.assertEqual("unavailable", state["status"])
+            self.assertEqual("TV boot failed", state["reason"])
+
+    def test_workflow_is_pull_request_only_and_limited_to_ten_minutes(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        heavy = workflow[workflow.index("\n  heavy-parallel:\n"):workflow.index("\n  screen-evidence:\n")]
+        fast = workflow[workflow.index("\n  test:\n"):workflow.index("\n  coverage:\n")]
+        final = workflow[workflow.index("\n  screen-evidence:\n"):]
+        self.assertIn("if: github.event_name == 'pull_request'", heavy)
+        self.assertIn("timeout-minutes: 10", heavy)
+        self.assertIn("parallel_heavy.py --out build/screen-evidence-input --build", heavy)
+        self.assertNotIn("\n  heavy-mobile:", workflow)
+        self.assertIn("\n  push:\n", workflow)
+        self.assertFalse(any(line.startswith('    if:') for line in fast.splitlines()))
+        self.assertIn("./gradlew testDebugUnitTest", fast)
+        self.assertIn("./gradlew validateDebugScreenshotTest", fast)
+        self.assertIn("needs: [heavy-parallel]", final)
+        self.assertIn("--require-heavy-gates --require-result-replay", final)
+        self.assertIn("name: screen-evidence-final-mobile", heavy)
+        self.assertIn("name: screen-evidence-raw-tv", heavy)
