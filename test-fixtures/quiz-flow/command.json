@@ -1,0 +1,47 @@
+{
+  "type": "MCQ",
+  "duration": 900,
+  "contentName": "Science · Test Planets",
+  "category": "Science",
+  "questions": [
+    {
+      "question": "Which planet is known as the Red Planet?",
+      "options": [
+        "Venus",
+        "Mars",
+        "Jupiter",
+        "Mercury"
+      ],
+      "answer": "Mars",
+      "id": 101
+    },
+    {
+      "question": "How many legs does a spider have?",
+      "options": [
+        "8",
+        "6",
+        "10",
+        "4"
+      ],
+      "answer": "8",
+      "id": 102
+    }
+  ],
+  "question": "Which planet is known as the Red Planet?",
+  "options": [
+    "Venus",
+    "Mars",
+    "Jupiter",
+    "Mercury"
+  ],
+  "answer": "Mars",
+  "mobileIp": "127.0.0.1",
+  "resultCallbackPort": 9000,
+  "revealReadLock": false,
+  "autoDictation": false,
+  "fastAnswerThresholdMs": 1500,
+  "kidName": "Test Kid Rohan",
+  "greetingLanguage": "en",
+  "avatarId": "hero",
+  "sentAt": 1760000000000
+}

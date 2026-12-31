@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     id 'jacoco'
+    alias(libs.plugins.compose.screenshot)
 }
 
 android {
@@ -123,3 +124,5 @@ dependencies {
     androidTestImplementation libs.androidx.espresso.core
     androidTestImplementation platform(libs.androidx.compose.bom)
 }
+
+apply from: rootProject.file('gradle/ui-tests.gradle')

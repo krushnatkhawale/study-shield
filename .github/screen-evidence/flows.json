@@ -1,0 +1,44 @@
+{
+  "selected": [
+    "quiz-send-play-return",
+    "quiz-setup-tv-unreachable"
+  ],
+  "flows": {
+    "quiz-send-play-return": {
+      "description": "Parent selects a child and sends a quiz from mobile Quiz Setup; the child plays it on TV; the result returns to mobile for the same child.",
+      "crossApp": true,
+      "apps": {
+        "mobile": {
+          "testClass": "com.kaushalya.interrupter.evidence.MobileQuizFlowEvidenceTest",
+          "testMethod": "parentSendsQuizAndReceivesResultForSameChild",
+          "screenshots": [
+            "before-select",
+            "quiz-sent",
+            "result-received"
+          ]
+        },
+        "tv": {
+          "testClass": "com.kaushalya.interrupter.evidence.TvQuizFlowEvidenceTest",
+          "testMethod": "childPlaysQuizWithDpadAndReturnsResult",
+          "screenshots": [
+            "before-answer",
+            "quiz-completed"
+          ]
+        }
+      }
+    },
+    "quiz-setup-tv-unreachable": {
+      "description": "Parent sees an error in mobile Quiz Setup when the TV cannot be reached.",
+      "apps": {
+        "mobile": {
+          "testClass": "com.kaushalya.interrupter.evidence.MobileQuizFlowEvidenceTest",
+          "testMethod": "unreachableTvShowsErrorAndSavesNoResult",
+          "screenshots": [
+            "before-select",
+            "unreachable-error"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,78 @@
+// Test-only configuration shared by the mobile and TV apps.
+def fixtureRoot = rootProject.file('test-fixtures/quiz-flow').absolutePath
+
+android {
+    experimentalProperties['android.experimental.enableScreenshotTest'] = true
+
+    sourceSets {
+        test {
+            java.srcDirs += ['src/sharedTest/java', rootProject.file('test-fixtures/shared-android').path]
+        }
+        androidTest {
+            java.srcDirs += ['src/sharedTest/java', rootProject.file('test-fixtures/shared-android').path,
+                             rootProject.file('test-fixtures/shared-instrumented').path]
+            assets.srcDirs += [fixtureRoot]
+        }
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                systemProperty 'studyShieldFixtureDir', fixtureRoot
+                inputs.dir(fixtureRoot)
+                testLogging {
+                    exceptionFormat 'full'
+                }
+            }
+        }
+    }
+}
+
+jacoco {
+    toolVersion = '0.8.13'
+}
+
+dependencies {
+    testImplementation libs.junit
+    testImplementation libs.robolectric
+    testImplementation platform(libs.androidx.compose.bom)
+    testImplementation libs.androidx.compose.ui.test.junit4
+
+    androidTestImplementation libs.androidx.junit
+    androidTestImplementation libs.androidx.test.core
+    androidTestImplementation libs.androidx.test.runner
+    androidTestImplementation libs.androidx.espresso.core
+    androidTestImplementation platform(libs.androidx.compose.bom)
+    androidTestImplementation libs.androidx.compose.ui.test.junit4
+
+    debugImplementation libs.androidx.compose.ui.test.manifest
+    screenshotTestImplementation libs.screenshot.validation.api
+    screenshotTestImplementation libs.androidx.compose.ui.tooling
+}
+
+// The screenshot validation API pulls a newer Kotlin stdlib in some releases.
+// Keep the project's Kotlin 2.0.21 runtime for screenshot tests.
+configurations.matching { it.name.toLowerCase().contains('screenshottest') }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == 'org.jetbrains.kotlin' &&
+            (requested.name == 'kotlin-stdlib' || requested.name == 'kotlin-stdlib-jdk7' ||
+             requested.name == 'kotlin-stdlib-jdk8' || requested.name == 'kotlin-stdlib-common')) {
+            useVersion libs.versions.kotlin.get()
+        }
+    }
+}
+
+// Force fresh connected tests and verify the assigned emulator in the parallel gate.
+if (System.getenv('SCREEN_EVIDENCE_CONNECTED') == '1') {
+    tasks.matching { it.name == 'connectedDebugAndroidTest' }.configureEach { task ->
+        task.outputs.upToDateWhen { false }
+        task.doFirst {
+            def serial = System.getenv('ANDROID_SERIAL')
+            if (!serial) {
+                throw new GradleException('ANDROID_SERIAL is required for parallel connected tests')
+            }
+            logger.lifecycle('[' + project.name + '] ' + task.path + ' is using ' + serial + '.')
+        }
+    }
+}
