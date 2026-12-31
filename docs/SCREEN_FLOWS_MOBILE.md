@@ -7,7 +7,8 @@ Source of truth: `mobile/src/main/java/com/kaushalya/interrupter/` (`MainActivit
 ```
 Splash ──► Validating ──► Main App
    │            │
-   │            └─(invalid/expired)──► Welcome
+   │            └─(no stored session)──► Welcome
+   │            (startup validation saying invalid, 401, or 403 keeps the stored session and opens Main App)
    ├─(first run)──► Feature Carousel ──► Welcome
    └─(returning)──────────────────────► Welcome
 
@@ -57,7 +58,7 @@ Welcome ──"Create Account"──► Sign Up ──┐
 ```
 
 ### 2.2 Validating
-Spinner only — stored session checked against API. Offline → toast + continue; invalid session → Welcome.
+Spinner only — stored session checked against API. Offline → toast + continue. A stored session is kept and Main App opens even when startup validation returns `valid: false`, 401, or 403 (2026-09-05 decision). Only a missing stored session goes to Welcome. Later, a 401/403 on another authenticated non-guest call, or an offline retry that gets `valid: false`, still returns to Welcome. After sign-in or parent selection, the home greeting and drawer show the saved parent name.
 
 ### 2.3 Feature Carousel
 3 intro slides ("Answer questions right on the TV…"). Buttons: Next/Skip. Sets `hasSeenCarousel`.

@@ -236,7 +236,14 @@ class AuthViewModel(
         // Save profile
         val account = response.accountId ?: response.loginId
         val parents = response.parents?.map { ProfileParent(it.parentId, it.parentName) } ?: emptyList()
-        sessionManager.profile = ProfileData(account = account, parents = parents)
+        // FEAT-1798743398176: keep the parent identity from this response in the stored profile.
+        // Replacing the profile without it dropped the parent id and name saved just above.
+        sessionManager.profile = ProfileData(
+            account = account,
+            parents = parents,
+            defaultParentId = response.parentId,
+            defaultParentName = response.parentName
+        )
         viewModelScope.launch {
             dataGuard.ensureOwner(response.accountId ?: response.loginId ?: priorAccount ?: OWNER_UNKNOWN)
             Log.d(TAG, "handleAuthResponse: session and profile saved, navigating to home")
@@ -257,7 +264,12 @@ class AuthViewModel(
             sessionManager.parentId = parentId
             sessionManager.parentName = parentName
             val parents = current.parents.map { ProfileParent(it.parentId, it.parentName) }
-            sessionManager.profile = existing.copy(parents = parents)
+            // FEAT-1798743398176: the selected parent must survive the profile write.
+            sessionManager.profile = existing.copy(
+                parents = parents,
+                defaultParentId = parentId,
+                defaultParentName = parentName
+            )
             viewModelScope.launch {
                 dataGuard.ensureOwner(existing.account ?: OWNER_UNKNOWN)
                 Log.d(TAG, "handleParentSelection: session and profile updated, navigating to home")
