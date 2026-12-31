@@ -31,6 +31,9 @@ jobs:
         run: |
           bash .github/screen-evidence/install_pillow.sh
           python3 -m unittest discover -s .github/screen-evidence -p 'test_*.py' -v
+      - name: Test automatic pull request opening
+        if: always() && steps.tests.conclusion != 'skipped' && steps.tests.conclusion != 'cancelled'
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
       - name: Upload preview screenshot reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -199,3 +202,27 @@ jobs:
           name: screen-evidence
           path: build/screen-evidence/
           if-no-files-found: error
+
+  open-pull-request:
+    name: Open pull request
+    needs: [test]
+    if: ${{ success() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: open-pull-request-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Open pull request if none exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAST_GATE_RESULT: ${{ needs.test.result }}
+          BRANCH_DELETED: ${{ github.event.deleted }}
+        run: python3 .github/scripts/open_pull_request.py
