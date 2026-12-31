@@ -429,6 +429,7 @@ class Emulators:
         self.logs = []
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
+        self.avd_home: Path | None = None
 
     def sdk(self) -> Path:
         value = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
@@ -474,19 +475,39 @@ class Emulators:
         if occupied:
             raise RuntimeError("emulator serials are already in use: " + ", ".join(occupied))
 
-        avd_home = Path(os.environ.get("ANDROID_AVD_HOME",
-                        str(Path(os.environ.get("ANDROID_USER_HOME", str(Path.home() / ".android"))) / "avd")))
+        avd_env = self.avd_environment()
+        avd_home = Path(avd_env["ANDROID_AVD_HOME"])
+        avd_home.mkdir(parents=True, exist_ok=True)
         for d in DEVICES.values():
-            subprocess.run(
+            created = subprocess.run(
                 [self.tool("avdmanager"), "create", "avd", "--force", "-n", d["avd"],
                  "--package", IMAGE, "--device", "pixel_6"],
                 input="no\n", text=True, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                timeout=60,
+                timeout=60, env=avd_env,
             )
+            metadata = avd_home / f"{d['avd']}.ini"
             config = avd_home / f"{d['avd']}.avd" / "config.ini"
-            if config.exists():
-                with config.open("a", encoding="utf-8") as f:
-                    f.write("\nhw.ramSize=2048\nhw.cpu.ncore=2\n")
+            if not metadata.is_file() or not config.is_file():
+                raise RuntimeError(
+                    f"avdmanager did not create {d['avd']} in {avd_home}:\n"
+                    + (created.stdout or "")[-4000:]
+                )
+            with config.open("a", encoding="utf-8") as f:
+                f.write("\nhw.ramSize=2048\nhw.cpu.ncore=2\n")
+            log(f"Created {d['avd']} in {avd_home}.")
+
+    def avd_environment(self) -> dict:
+        # avdmanager may otherwise use XDG_CONFIG_HOME, which the emulator does not search.
+        if self.avd_home is None:
+            configured = os.environ.get("ANDROID_AVD_HOME")
+            if configured:
+                home = Path(configured)
+            elif os.environ.get("ANDROID_USER_HOME"):
+                home = Path(os.environ["ANDROID_USER_HOME"]) / "avd"
+            else:
+                home = Path.home() / ".android" / "avd"
+            self.avd_home = home.expanduser().resolve()
+        return dict(os.environ, ANDROID_AVD_HOME=str(self.avd_home))
 
     def boot(self, app: str) -> None:
         d = DEVICES[app]
@@ -502,6 +523,7 @@ class Emulators:
                  "-avd", d["avd"], "-no-window", "-gpu", "swiftshader_indirect",
                  "-noaudio", "-no-boot-anim", "-no-snapshot", "-memory", "2048", "-cores", "2"],
                 stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
+                env=self.avd_environment(),
             )
             self.processes[app] = proc
         deadline = time.monotonic() + self.timeout
@@ -509,6 +531,9 @@ class Emulators:
             if self.cancelled.is_set():
                 raise RuntimeError(f"{label(app)} emulator startup cancelled")
             if proc.poll() is not None:
+                details = (directory / "emulator.log").read_text(encoding="utf-8", errors="replace")[-4000:]
+                if details:
+                    log(f"[{app}] Emulator log:\n{details}")
                 raise RuntimeError(f"{label(app)} emulator exited during startup with code {proc.returncode}")
             try:
                 boot = shell(app, "getprop", "sys.boot_completed", check=False, timeout=10)

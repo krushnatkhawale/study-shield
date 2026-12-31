@@ -230,3 +230,103 @@ class ParallelHeavyTest(unittest.TestCase):
         self.assertIn("--require-heavy-gates --require-result-replay", final)
         self.assertIn("name: screen-evidence-final-mobile", heavy)
         self.assertIn("name: screen-evidence-raw-tv", heavy)
+
+class EmulatorAvdLocationTest(unittest.TestCase):
+    setUp = base.ScreenEvidenceTest.setUp
+    write_tests = base.ScreenEvidenceTest.write_tests
+    populate = base.ScreenEvidenceTest.populate
+
+    def exercise(self, custom=False, misplaced=False):
+        import subprocess
+        home = self.base / "home"
+        sdk = self.base / "sdk"
+        xdg = home / ".config"
+        xdg.mkdir(parents=True)
+        (sdk / "emulator").mkdir(parents=True)
+        (sdk / "emulator/emulator").touch()
+        sdk.joinpath(*ph.IMAGE.split(";")).mkdir(parents=True)
+        env = {
+            "HOME": str(home), "XDG_CONFIG_HOME": str(xdg),
+            "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
+        }
+        expected = home / ".android/avd"
+        if custom:
+            expected = self.base / "custom-avds"
+            env["ANDROID_AVD_HOME"] = str(expected)
+        launched = []
+        logs = io.StringIO()
+
+        def manager_location(e):
+            if e.get("ANDROID_AVD_HOME"):
+                return Path(e["ANDROID_AVD_HOME"])
+            return Path(e["XDG_CONFIG_HOME"]) / ".android/avd"
+
+        def run(cmd, **kwargs):
+            e = kwargs.get("env", os.environ)
+            if cmd[:2] == ["adb", "devices"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="List of devices attached\n")
+            if cmd[:2] == ["adb", "start-server"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+            if cmd[0] == "avdmanager":
+                name = cmd[cmd.index("-n") + 1]
+                location = xdg / ".android/avd" if misplaced else manager_location(e)
+                directory = location / (name + ".avd")
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "config.ini").write_text("hw.cpu.ncore=1\n")
+                (location / (name + ".ini")).write_text("path=" + str(directory) + "\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="created\n")
+            raise AssertionError("unexpected command: " + repr(cmd))
+
+        def popen(cmd, **kwargs):
+            e = kwargs.get("env", os.environ)
+            name = cmd[cmd.index("-avd") + 1]
+            location = Path(e.get("ANDROID_AVD_HOME", str(home / ".android/avd")))
+            self.assertTrue((location / (name + ".ini")).is_file())
+            self.assertEqual(expected.resolve(), location)
+            self.assertIn("hw.ramSize=2048", (location / (name + ".avd/config.ini")).read_text())
+            launched.append(name)
+            proc = mock.Mock()
+            proc.poll.return_value = None
+            return proc
+
+        def device_shell(app, *args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, stdout="1" if args[0] == "getprop" else "package:/system/android\n")
+
+        def device_adb(app, *args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, stdout=ph.DEVICES[app]["avd"] + "\nOK\n")
+
+        emulators = ph.Emulators(self.base / "emulator-out", timeout=5)
+        try:
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(emulators, "tool", side_effect=lambda name: name), \
+                 mock.patch.object(ph.subprocess, "run", side_effect=run), \
+                 mock.patch.object(ph.subprocess, "Popen", side_effect=popen), \
+                 mock.patch.object(ph, "shell", side_effect=device_shell), \
+                 mock.patch.object(ph, "adb", side_effect=device_adb), \
+                 contextlib.redirect_stdout(logs):
+                if misplaced:
+                    with self.assertRaisesRegex(RuntimeError, "avdmanager did not create study-shield-mobile"):
+                        emulators.start()
+                else:
+                    emulators.start()
+        finally:
+            for stream in emulators.logs:
+                stream.close()
+        return launched, logs.getvalue()
+
+    def test_avds_are_shared_by_manager_and_emulators_with_xdg(self):
+        launched, logs = self.exercise()
+        self.assertEqual({"study-shield-mobile", "study-shield-tv"}, set(launched))
+        self.assertIn("Mobile emulator is waiting to start", logs)
+        self.assertIn("TV emulator is waiting to start", logs)
+        self.assertIn("Mobile emulator has started", logs)
+        self.assertIn("TV emulator has started", logs)
+        self.assertIn("Both mobile and TV emulators are up.", logs)
+
+    def test_configured_avd_directory_is_shared(self):
+        launched, _ = self.exercise(custom=True)
+        self.assertEqual(2, len(launched))
+
+    def test_missing_avd_stops_before_emulator_launch(self):
+        launched, _ = self.exercise(misplaced=True)
+        self.assertEqual([], launched)
