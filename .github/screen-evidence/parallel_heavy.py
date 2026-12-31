@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -29,6 +30,7 @@ DEVICES = {
 }
 IMAGE = "system-images;android-34;google_apis;x86_64"
 PACKAGE = "com.kaushalya.interrupter"
+DISMISSALS_DIR = "/sdcard/Download/study-shield-dismissals"
 PRINT_LOCK = threading.Lock()
 XML_CONTROL = dict.fromkeys(list(range(9)) + [11, 12] + list(range(14, 32)))
 
@@ -294,6 +296,7 @@ class Instrumentation:
             arguments = {
                 "screenEvidenceFlows": ",".join(self.gate.capture_flows(app)),
                 "screenEvidenceCommit": self.gate.commit,
+                "screenEvidenceApp": app,
             }
             if self.tests is not None:
                 arguments["class"] = ",".join(self.tests)
@@ -379,6 +382,11 @@ class Instrumentation:
             self.stop()
             self.success = False
         finally:
+            try:
+                self.gate.collect_dismissals(app)
+            except Exception as e:
+                self.error(f"could not collect dialog dismissal records: {e}")
+                self.success = False
             if self.bridge:
                 self.bridge.test_finished(app)
             self.save()
@@ -629,9 +637,10 @@ class Gate:
         self.deadline = time.monotonic() + budget
         self.runs = {app: [] for app in DEVICES}
         self.cross_errors = {}
+        self.state_lock = threading.RLock()
         self.states = {
             app: {"status": "unavailable", "commit": commit, "serial": d["serial"],
-                  "reason": "heavy gate did not finish"}
+                  "reason": "heavy gate did not finish", "dialogDismissals": []}
             for app, d in DEVICES.items()
         }
         self.states["mobile"]["resultReplay"] = {
@@ -648,8 +657,89 @@ class Gate:
         ]
 
     def save(self):
-        for app, state in self.states.items():
-            write_json(self.out / app / "run.json", state)
+        with self.state_lock:
+            for app, state in self.states.items():
+                write_json(self.out / app / "run.json", state)
+
+    def add_dismissals(self, app, events):
+        with self.state_lock:
+            records = self.states[app].setdefault("dialogDismissals", [])
+            known = {event["id"] for event in records}
+            for event in events:
+                if event["id"] not in known:
+                    records.append(event)
+                    known.add(event["id"])
+            records.sort(key=lambda event: event.get("timestampMs", 0))
+            self.save()
+
+    def readiness(self, app):
+        def dismissed(windows):
+            events = []
+            # A tap dismisses one dialog. Record the active dialog that was displayed.
+            for window in windows[:1]:
+                process = window.split(": ", 1)[1]
+                title = ("Process system isn't responding" if process == "system"
+                         else "System UI isn't responding")
+                events.append({
+                    "id": str(uuid.uuid4()), "app": app, "process": process,
+                    "title": title, "action": "Wait", "source": "runner",
+                    "timestampMs": int(time.time() * 1000),
+                })
+            self.add_dismissals(app, events)
+        wait_for_system_ui(app, shell, log, deadline=self.deadline, on_dismiss=dismissed)
+
+    def collect_dismissals(self, app):
+        present = shell(
+            app, "sh", "-c",
+            f"if [ -d {DISMISSALS_DIR} ]; then echo present; fi",
+            check=False, timeout=10,
+        )
+        if present.returncode != 0:
+            raise RuntimeError(f"could not check {app} dismissal records: {present.stderr.strip()}")
+        if present.stdout.strip() != "present":
+            self.attach_dismissals(app)
+            return
+        target = self.out / app / "pulled-dismissals"
+        shutil.rmtree(target, ignore_errors=True)
+        try:
+            adb(app, "pull", DISMISSALS_DIR, str(target), timeout=30)
+            events = []
+            for path in sorted(target.glob("*.json")):
+                event = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(event, dict) or not event.get("id") or event.get("app") != app:
+                    raise ValueError(f"invalid dialog dismissal record: {path.name}")
+                events.append(event)
+            self.add_dismissals(app, events)
+            shell(app, "rm", "-rf", DISMISSALS_DIR, timeout=10)
+        finally:
+            shutil.rmtree(target, ignore_errors=True)
+        self.attach_dismissals(app)
+
+    def attach_dismissals(self, app):
+        with self.state_lock:
+            events = list(self.states[app].get("dialogDismissals", []))
+        directory = self.out / app / "evidence"
+        if not directory.exists():
+            return
+        for path in directory.glob(f"*/*__{app}__*.json"):
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            recorded = meta.get("dialogDismissals", [])
+            if not isinstance(recorded, list):
+                continue
+            combined = {event["id"]: event for event in recorded}
+            captured = meta.get("capturedAtMs")
+            for event in events:
+                if captured is not None and event.get("timestampMs", 0) <= captured:
+                    combined.setdefault(event["id"], event)
+            meta["dialogDismissals"] = sorted(
+                combined.values(), key=lambda event: event.get("timestampMs", 0)
+            )
+            write_json(path, meta)
 
     def diagnostics(self, app: str, phase: str):
         try:
@@ -691,6 +781,7 @@ class Gate:
         if not checksum or checksum[0] != hashlib.sha256(apps[0][0].read_bytes()).hexdigest():
             raise RuntimeError(f"installed app on {DEVICES[app]['serial']} does not match {app} APK")
         self.clear_device(app)
+        shell(app, "rm", "-rf", DISMISSALS_DIR)
         self.states[app].update(status="failed", reason="tests did not finish")
         log(f"[{app}] Installed {app} app and tests on {DEVICES[app]['serial']}.")
 
@@ -719,6 +810,7 @@ class Gate:
                                 shutil.copy2(p, dst / p.name)
         finally:
             shutil.rmtree(target, ignore_errors=True)
+        self.attach_dismissals(app)
 
     def cross(self, flow: str):
         definition = self.data["flows"][flow]
@@ -816,7 +908,7 @@ class Gate:
         run = Instrumentation(self, app, "remaining", tests=remaining)
         self.runs[app].append(run)
         try:
-            wait_for_system_ui(app, shell, log, deadline=self.deadline)
+            self.readiness(app)
         except RuntimeError:
             self.diagnostics(app, "system-ui-readiness")
             raise
@@ -845,7 +937,7 @@ class Gate:
 
         def ready(app: str):
             try:
-                wait_for_system_ui(app, shell, log, deadline=self.deadline)
+                self.readiness(app)
             except RuntimeError:
                 self.diagnostics(app, "system-ui-readiness")
                 raise

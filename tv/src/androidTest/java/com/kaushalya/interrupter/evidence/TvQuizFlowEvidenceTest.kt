@@ -24,9 +24,81 @@ import org.junit.runner.RunWith
 class TvQuizFlowEvidenceTest {
     private val compose = createEmptyComposeRule()
     private val evidence = ScreenEvidenceRule("tv", QuizFlowFixtures.FLOW)
-    @get:Rule val rules: RuleChain = RuleChain.outerRule(compose).around(evidence)
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(headsUpRule()).around(compose).around(evidence)
+
+    private fun readShell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand(command)
+        ).use { it.readBytes().toString(Charsets.UTF_8).trim() }
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
+
+    private fun headsUpRule(): org.junit.rules.TestRule =
+        org.junit.rules.TestRule { base, _ ->
+            object : org.junit.runners.model.Statement() {
+                override fun evaluate() {
+                    val setting = "heads_up_notifications_enabled"
+                    val original = readShell("settings get global $setting")
+                    check(original == "null" || original == "0" || original == "1") {
+                        "Could not read the original heads-up notification setting: $original"
+                    }
+                    var failure: Throwable? = null
+                    try {
+                        readShell("settings put global $setting 0")
+                        assertEquals("0", readShell("settings get global $setting"))
+                        readShell("cmd statusbar collapse")
+                        base.evaluate()
+                    } catch (e: Throwable) {
+                        failure = e
+                        throw e
+                    } finally {
+                        try {
+                            if (original == "null") {
+                                readShell("settings delete global $setting")
+                            } else {
+                                readShell("settings put global $setting $original")
+                            }
+                            assertEquals(original, readShell("settings get global $setting"))
+                        } catch (restore: Throwable) {
+                            if (failure != null) failure.addSuppressed(restore) else throw restore
+                        }
+                    }
+                }
+            }
+        }
+
+    private fun captureRendered(step: String, expected: List<String>, absent: List<String> = emptyList()) {
+        evidence.captureVerified(step, expected, absent) {
+            try {
+                compose.waitForIdle()
+                val regions = expected.map { text ->
+                    val node = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().singleOrNull()
+                        ?: return@captureVerified null
+                    val bounds = node.boundsInWindow
+                    if (bounds.width <= 0f || bounds.height <= 0f ||
+                        !compose.onNode(hasText(text)).isDisplayed()) {
+                        return@captureVerified null
+                    }
+                    // Use the text bounds; clipped bounds share the window/screen offset.
+                    val dx = node.positionOnScreen.x - node.positionInWindow.x
+                    val dy = node.positionOnScreen.y - node.positionInWindow.y
+                    ScreenEvidenceRule.TextRegion(
+                        android.graphics.RectF(bounds.left, bounds.top, bounds.right, bounds.bottom),
+                        bounds.left + dx,
+                        bounds.top + dy
+                    )
+                }
+                if (absent.any { compose.onAllNodes(hasText(it)).fetchSemanticsNodes().isNotEmpty() }) {
+                    null
+                } else {
+                    regions
+                }
+            } catch (e: IllegalStateException) {
+                if (e.message?.startsWith("No compose hierarchies found in the app") != true) throw e
+                null
+            }
+        }
+    }
 
     private fun shell(command: String) {
         ParcelFileDescriptor.AutoCloseInputStream(
@@ -155,7 +227,10 @@ class TvQuizFlowEvidenceTest {
                     com.kaushalya.interrupter.InterruptionCommand.serializer(), received
                 )
             )
-            evidence.capture("before-answer")
+            captureRendered(
+                "before-answer",
+                listOf(questions.first().question, questions.first().options.first())
+            )
 
             questions.forEachIndexed { index, question ->
                 try {
@@ -226,9 +301,14 @@ class TvQuizFlowEvidenceTest {
 
             waitFor("2 out of 2 correct")
             compose.onNodeWithText("Quiz by " + QuizFlowFixtures.KID).assertIsDisplayed()
+            // The result screen closes automatically, so capture it as soon as it is rendered.
+            captureRendered(
+                "quiz-completed",
+                listOf("2 out of 2 correct", "Quiz by " + QuizFlowFixtures.KID),
+                listOf(questions.last().question, "Question 2 of 2")
+            )
             val result = support.awaitResult()
             evidence.message("result", result)
-            evidence.capture("quiz-completed")
             if (LiveQuizBridge.enabled()) LiveQuizBridge.send("result", result)
         } finally {
             support.close()

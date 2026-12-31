@@ -57,7 +57,7 @@ def valid_windows(text: str) -> bool:
     )
 
 
-def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0):
+def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0, on_dismiss=None):
     end = time.monotonic() + timeout
     if deadline is not None:
         end = min(end, deadline)
@@ -87,6 +87,8 @@ def wait_for_system_ui(app, shell, log, deadline=None, timeout=45.0):
                         current = run("dumpsys", "-t", "5", "window", "windows").stdout
                         if anr_windows(current) == dialogs:
                             run("input", "tap", str(point[0]), str(point[1]))
+                            if on_dismiss is not None:
+                                on_dismiss(sorted(dialogs))
                 finally:
                     # Cleanup should not mask the readiness result.
                     try:

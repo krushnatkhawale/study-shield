@@ -327,6 +327,9 @@ def report(args) -> int:
         "success": success, "commit": commit, "selected": selected,
         "message": message, "artifact": args.artifact,
         "evidence": rows, "errors": errors,
+        "dialogDismissals": {
+            app: gates[app].get("dialogDismissals", []) for app in APPS
+        },
     }
     (out / "report.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     lines = ["## Screen evidence", "", message, "", "Commit: " + commit, ""]

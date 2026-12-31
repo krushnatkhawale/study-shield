@@ -62,6 +62,8 @@ elif cmd[0] == "install":
 elif cmd[0] == "reverse":
     if cmd[1] != "--remove":
         (dev / "reverse").write_text(cmd[2].split(":")[1])
+elif cmd[0] == "pull" and cmd[1] == "/sdcard/Download/study-shield-dismissals":
+    shutil.copytree(dev / "dismissals", cmd[2])
 elif cmd[0] == "pull":
     src = dev / "evidence"
     if not src.exists():
@@ -71,9 +73,14 @@ elif cmd[0] == "logcat":
     print((dev / "logcat").read_text() if (dev / "logcat").exists() else "diagnostic log")
 elif cmd[0] == "shell":
     c = shlex.split(cmd[1])
-    if c == ["dumpsys", "-t", "5", "window", "windows"]:
+    if c == ["sh", "-c", "if [ -d /sdcard/Download/study-shield-dismissals ]; then echo present; fi"]:
+        if (dev / "dismissals").exists():
+            print("present")
+    elif c == ["rm", "-rf", "/sdcard/Download/study-shield-dismissals"]:
+        shutil.rmtree(dev / "dismissals", ignore_errors=True)
+    elif c == ["dumpsys", "-t", "5", "window", "windows"]:
         dialog = dev / "system-ui-dialog"
-        if mode in ("systemui-anr", "system-process-anr") or (mode in ("systemui-dismiss", "systemui-timeout-dialog", "system-process-dismiss") and not (dev / "dialog-initialized").exists()):
+        if mode in ("systemui-anr", "system-process-anr") or (mode in ("systemui-dismiss", "systemui-timeout-dialog", "system-process-dismiss", "recorded-dismissals") and not (dev / "dialog-initialized").exists()):
             (dev / "dialog-initialized").write_text("yes")
             dialog.write_text("yes")
         print("WINDOW MANAGER WINDOWS (dumpsys window windows)")
@@ -158,6 +165,28 @@ elif cmd[0] == "shell":
                 elif app == "mobile" and test.endswith("#unreachableTvShowsErrorAndSavesNoResult"):
                     src = fixtures / "evidence" / app / "quiz-setup-tv-unreachable"
                     shutil.copytree(src, dev / "evidence" / "quiz-setup-tv-unreachable", dirs_exist_ok=True)
+                if mode == "recorded-dismissals" and (
+                    "screenEvidenceBridgePort" in opts or test == tests[0]
+                ):
+                    phase = "cross" if "screenEvidenceBridgePort" in opts else "remaining"
+                    event = {
+                        "id": f"{app}-{phase}-{test}",
+                        "app": app,
+                        "process": "system",
+                        "title": "Process system isn't responding",
+                        "action": "Wait",
+                        "source": "instrumentation",
+                        "timestampMs": int(time.time() * 1000),
+                        "test": test,
+                    }
+                    records = dev / "dismissals"
+                    records.mkdir(exist_ok=True)
+                    (records / f"{len(list(records.iterdir()))}.json").write_text(json.dumps(event))
+                    for metadata in (dev / "evidence").glob(f"*/*__{app}__*.json"):
+                        meta = json.loads(metadata.read_text())
+                        meta["capturedAtMs"] = int(time.time() * 1000)
+                        meta["dialogDismissals"] = [event]
+                        metadata.write_text(json.dumps(meta))
                 if mode == "auth-failure" and test.endswith("#checkExistingSession_clears_session_when_valid_explicitly_false"):
                     ok = False
                     detail = "java.lang.AssertionError"

@@ -210,6 +210,44 @@ class ParallelHeavyTest(unittest.TestCase):
     def test_persistent_system_process_dialog_prevents_tests(self):
         self.assert_system_ui_blocks_tests("system-process-anr")
 
+    def test_dialog_dismissals_are_recorded_in_run_and_evidence(self):
+        code, reported, report = self.run_gate("recorded-dismissals")
+        self.assertEqual((0, 0), (code, reported), self.logs.getvalue())
+        for app in ("mobile", "tv"):
+            state = json.loads((self.parallel_out / app / "run.json").read_text())
+            events = state["dialogDismissals"]
+            self.assertEqual(1, len([e for e in events if e["source"] == "runner"]))
+            device = [e for e in events if e["source"] == "instrumentation"]
+            self.assertGreaterEqual(len(device), 1)
+            self.assertEqual(len(events), len({e["id"] for e in events}))
+            self.assertTrue(all(e["app"] == app and e["action"] == "Wait" for e in events))
+            self.assertEqual(events, report["dialogDismissals"][app])
+            self.assertFalse((self.adb_state / app / "dismissals").exists())
+            metadata = list((self.parallel_out / app / "evidence" / FLOW).glob(f"*__{app}__*.json"))
+            self.assertTrue(metadata)
+            for path in metadata:
+                captured = json.loads(path.read_text())
+                self.assertEqual(
+                    [e for e in events if e["timestampMs"] <= captured["capturedAtMs"]],
+                    captured["dialogDismissals"],
+                )
+                self.assertEqual(
+                    {"runner", "instrumentation"},
+                    {e["source"] for e in captured["dialogDismissals"]},
+                )
+            for kind in ("command", "result"):
+                message = json.loads((self.parallel_out / app / "evidence" / FLOW / f"{kind}.json").read_text())
+                self.assertNotIn("dialogDismissals", message)
+        mobile = json.loads((self.parallel_out / "mobile/run.json").read_text())["dialogDismissals"]
+        self.assertEqual(2, len([e for e in mobile if e["source"] == "instrumentation"]))
+
+    def test_run_records_empty_dismissals_when_no_dialog_appears(self):
+        code, reported, report = self.run_gate("success")
+        self.assertEqual((0, 0), (code, reported), self.logs.getvalue())
+        for app in ("mobile", "tv"):
+            self.assertEqual([], json.loads((self.parallel_out / app / "run.json").read_text())["dialogDismissals"])
+            self.assertEqual([], report["dialogDismissals"][app])
+
     def test_only_system_and_system_ui_anr_windows_are_dismissed(self):
         from system_ui import anr_windows
         for process in ("system", "com.android.systemui"):
