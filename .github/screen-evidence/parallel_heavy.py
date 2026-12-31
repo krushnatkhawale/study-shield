@@ -28,7 +28,6 @@ DEVICES = {
 }
 IMAGE = "system-images;android-34;google_apis;x86_64"
 PACKAGE = "com.kaushalya.interrupter"
-RUNNER = PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"
 PRINT_LOCK = threading.Lock()
 XML_CONTROL = dict.fromkeys(list(range(9)) + [11, 12] + list(range(14, 32)))
 
@@ -197,63 +196,10 @@ class Bridge:
         self.servers.clear()
 
 
-class InstrumentationParser:
-    def __init__(self, app: str, changed):
-        self.app = app
-        self.changed = changed
-        self.bundle = {}
-        self.last_key = None
+class TestResults:
+    def __init__(self):
         self.results = []
         self.active = None
-        self.expected = 0
-        self.finished = False
-        self.finish_code = None
-
-    def feed(self, raw: str) -> None:
-        line = raw.rstrip("\r\n")
-        if line.startswith("INSTRUMENTATION_STATUS: "):
-            key, _, value = line[len("INSTRUMENTATION_STATUS: "):].partition("=")
-            self.bundle[key] = value
-            self.last_key = key
-        elif line.startswith("INSTRUMENTATION_STATUS_CODE:"):
-            try:
-                code = int(line.split(":", 1)[1].strip())
-            except ValueError:
-                return
-            b = self.bundle
-            cls, name = b.get("class"), b.get("test")
-            try:
-                self.expected = max(self.expected, int(b.get("numtests", "0")))
-            except ValueError:
-                pass
-            if cls and name:
-                if code == 1:
-                    self.active = (cls, name)
-                    log(f"[{self.app}] START {cls}#{name}")
-                elif code in (0, -1, -2, -3, -4):
-                    status = {0: "passed", -1: "failed", -2: "failed", -3: "skipped", -4: "skipped"}[code]
-                    detail = b.get("stack", "")
-                    self.results.append({"class": cls, "name": name, "status": status, "detail": detail})
-                    self.active = None
-                    log(f"[{self.app}] {status.upper()} {cls}#{name}")
-                    if status == "failed" and detail:
-                        log(f"[{self.app}] {detail}")
-                    self.changed()
-            self.bundle = {}
-            self.last_key = None
-        elif line.startswith("INSTRUMENTATION_CODE:"):
-            self.finished = True
-            try:
-                self.finish_code = int(line.split(":", 1)[1].strip())
-            except ValueError:
-                self.finish_code = None
-            self.last_key = None
-        elif line.startswith(("INSTRUMENTATION_RESULT:", "INSTRUMENTATION_FAILED:")):
-            if line.startswith("INSTRUMENTATION_FAILED:"):
-                log(f"[{self.app}] {line}")
-            self.last_key = None
-        elif self.last_key:
-            self.bundle[self.last_key] = self.bundle.get(self.last_key, "") + "\n" + line
 
 
 class Instrumentation:
@@ -266,7 +212,7 @@ class Instrumentation:
         self.exclude = exclude or []
         self.live = live
         self.lock = threading.RLock()
-        self.parser = InstrumentationParser(app, self.save)
+        self.parser = TestResults()
         self.xml = gate.out / app / "test-results" / f"{phase}.xml"
         self.proc = None
         self.thread = None
@@ -305,36 +251,86 @@ class Instrumentation:
         self.thread.start()
         return self
 
+    def read_gradle_results(self, directory: Path) -> None:
+        serial = DEVICES[self.app]["serial"]
+        for path in sorted(directory.rglob("*.xml")) if directory.exists() else []:
+            try:
+                tree = ET.parse(path).getroot()
+            except (ET.ParseError, OSError) as e:
+                self.error(f"{self.phase} connected test report is unreadable: {path.name}: {e}")
+                continue
+            for prop in tree.iter("property"):
+                if prop.get("name") == "device":
+                    device = prop.get("value", "")
+                    if device != serial and not device.startswith(serial + " - "):
+                        self.error(f"{self.phase} ran on unexpected device {device!r}; expected {serial}")
+            for case in tree.iter("testcase"):
+                status, detail = "passed", ""
+                for child in case:
+                    if child.tag in ("failure", "error"):
+                        status = "failed"
+                        detail = child.text or child.get("message") or ""
+                        break
+                    if child.tag == "skipped":
+                        status = "skipped"
+                        detail = child.text or child.get("message") or ""
+                cls, name = case.get("classname", ""), case.get("name", "")
+                self.parser.results.append({"class": cls, "name": name, "status": status, "detail": detail})
+                log(f"[{self.app}] {status.upper()} {cls}#{name}")
+                if status == "failed" and detail:
+                    log(f"[{self.app}] {detail}")
+        self.save()
+
     def _run(self, timeout: float) -> None:
         app = self.app
+        serial = DEVICES[app]["serial"]
+        results = self.gate.root / app / "build/outputs/androidTest-results/connected"
+        additional = self.gate.root / app / "build/outputs/connected_android_test_additional_output"
         try:
-            args = [
-                "am", "instrument", "-w", "-r",
-                "-e", "screenEvidenceFlows", ",".join(self.gate.capture_flows(app)),
-                "-e", "screenEvidenceCommit", self.gate.commit,
-            ]
+            # Each phase must produce its own results and screenshots.
+            shutil.rmtree(results, ignore_errors=True)
+            shutil.rmtree(additional, ignore_errors=True)
+            arguments = {
+                "screenEvidenceFlows": ",".join(self.gate.capture_flows(app)),
+                "screenEvidenceCommit": self.gate.commit,
+            }
             if self.tests is not None:
-                args += ["-e", "class", ",".join(self.tests)]
+                arguments["class"] = ",".join(self.tests)
             if self.exclude:
-                args += ["-e", "notClass", ",".join(self.exclude)]
+                arguments["notClass"] = ",".join(self.exclude)
             if self.live:
-                args += ["-e", "screenEvidenceBridgePort", str(DEVICES[app]["bridge"])]
-            args.append(RUNNER)
-            cmd = ["adb", "-s", DEVICES[app]["serial"], "shell", shlex.join(args)]
+                arguments["screenEvidenceBridgePort"] = str(DEVICES[app]["bridge"])
+            task = f":{app}:connectedDebugAndroidTest"
+            # Separate fresh Gradle processes give each app its own ANDROID_SERIAL.
+            cmd = [
+                str(self.gate.root / "gradlew"), task,
+                "--no-daemon", "--no-configuration-cache", "--console=plain",
+            ]
+            cmd += [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in arguments.items()]
+            env = dict(os.environ, ANDROID_SERIAL=serial, SCREEN_EVIDENCE_CONNECTED="1")
             output = self.gate.out / app / "logs" / f"{self.phase}.log"
             output.parent.mkdir(parents=True, exist_ok=True)
+            log(f"[{app}] Running ./gradlew {task} on {serial} ({self.phase}).")
             self.proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                errors="replace", start_new_session=True,
+                cmd, cwd=self.gate.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace", start_new_session=True,
             )
 
             def read():
+                in_failure = False
                 with output.open("w", encoding="utf-8") as f:
                     for line in self.proc.stdout:
                         f.write(line)
                         f.flush()
-                        with self.lock:
-                            self.parser.feed(line)
+                        clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                        if clean == "* What went wrong:":
+                            in_failure = True
+                        elif clean == "* Try:":
+                            in_failure = False
+                        if in_failure and clean or clean.startswith("Starting ") and " tests on " in clean:
+                            log(f"[{app}] {clean}")
+                        elif " > " in clean and ("FAILED" in clean or "SKIPPED" in clean):
+                            log(f"[{app}] {clean}")
 
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
@@ -344,25 +340,32 @@ class Instrumentation:
             except subprocess.TimeoutExpired:
                 self.error(f"{self.phase} timed out after {int(limit)} seconds")
                 self.gate.diagnostics(app, self.phase)
+                self.read_interrupted_test(app, self.phase)
                 self.stop()
-                self.parser.active = None
                 code = -1
             reader.join(timeout=5)
             with self.lock:
                 p = self.parser
-                if p.active:
-                    self.error(f"instrumentation ended before {p.active[0]}#{p.active[1]} finished")
-                if code != 0 or not p.finished or p.finish_code != -1:
-                    self.error(f"{self.phase} instrumentation did not finish successfully (exit {code}, code {p.finish_code})")
+                self.read_gradle_results(results)
+                if code != 0:
+                    reason = f"{self.phase} {task} did not finish successfully (exit {code})"
+                    if any(r["status"] == "failed" for r in p.results):
+                        # The individual failed tests already explain this non-zero exit.
+                        self.errors.append(reason)
+                        log(f"[{app}] {reason}")
+                    else:
+                        self.error(reason)
                 completed = {r["class"] + "#" + r["name"] for r in p.results}
                 missing = [t for t in (self.tests or []) if t not in completed]
                 if missing:
                     self.error("required tests produced no result: " + ", ".join(missing),
                                [tuple(t.split("#", 1)) for t in missing])
-                if len(p.results) < p.expected:
-                    self.error(f"instrumentation completed {len(p.results)} of {p.expected} tests")
                 if not p.results:
                     self.error(f"{self.phase} produced no test results")
+                unexpected = [t for t in self.exclude if t in completed]
+                if unexpected:
+                    self.error("excluded tests ran: " + ", ".join(unexpected),
+                               [tuple(t.split("#", 1)) for t in unexpected])
                 self.success = (
                     not self.errors and bool(p.results)
                     and all(r["status"] != "failed" for r in p.results)
@@ -377,12 +380,40 @@ class Instrumentation:
             self.save()
             self.done.set()
 
+    def read_interrupted_test(self, app: str, phase: str) -> None:
+        path = self.gate.out / app / "logs" / (phase + "-logcat.txt")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        active = None
+        for line in text.splitlines():
+            match = re.search(r"TestRunner:\s+(started|finished): (.+)\(([^()]+)\)\s*$", line)
+            if match:
+                action, name, cls = match.groups()
+                if action == "started":
+                    active = (cls, name)
+                elif active == (cls, name):
+                    active = None
+        if active:
+            reason = next((e for e in self.errors if "timed out" in e), f"{phase} timed out")
+            with self.lock:
+                self.parser.active = active
+                self.error(reason, [active])
+                self.parser.active = None
+
     def stop(self) -> None:
         try:
             shell(self.app, "am", "force-stop", PACKAGE, check=False, timeout=5)
         except (OSError, subprocess.SubprocessError):
             pass
         stop_process(self.proc)
+        # Gradle launches a single-use daemon and may start UTP child processes.
+        if self.proc is not None:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def wait(self) -> bool:
         while not self.done.wait(timeout=0.5):
@@ -643,14 +674,20 @@ class Gate:
         try:
             adb(app, "pull", f"/sdcard/Download/study-shield-evidence/{app}", str(target),
                 check=False, timeout=30)
+            candidates = []
+            additional = self.root / app / "build/outputs/connected_android_test_additional_output"
+            if additional.exists():
+                candidates.extend(p for p in sorted(additional.rglob("screen-evidence")) if p.is_dir())
+            candidates.append(target)
             for flow in flows:
-                src = target / flow
-                if src.is_dir():
-                    dst = self.out / app / "evidence" / flow
-                    dst.mkdir(parents=True, exist_ok=True)
-                    for p in src.iterdir():
-                        if p.is_file():
-                            shutil.copy2(p, dst / p.name)
+                for base in candidates:
+                    src = base / flow
+                    if src.is_dir():
+                        dst = self.out / app / "evidence" / flow
+                        dst.mkdir(parents=True, exist_ok=True)
+                        for p in src.iterdir():
+                            if p.is_file():
+                                shutil.copy2(p, dst / p.name)
         finally:
             shutil.rmtree(target, ignore_errors=True)
 
@@ -677,7 +714,7 @@ class Gate:
                 run = Instrumentation(self, app, f"cross-{flow}", tests=[tests[app]], live=True)
                 self.runs[app].append(run)
                 runs[app] = run
-                run.start(150, bridge)
+                run.start(180, bridge)
             for run in runs.values():
                 run.wait()
         finally:

@@ -33,6 +33,9 @@ class ParallelHeavyTest(unittest.TestCase):
         adb = binary / "adb"
         adb.write_text((REPO / ".github/screen-evidence/fake-adb-test.txt").read_text())
         adb.chmod(0o755)
+        gradle = self.root / "gradlew"
+        gradle.write_text((REPO / ".github/screen-evidence/fake-gradle-test.txt").read_text())
+        gradle.chmod(0o755)
         fixtures = self.base / "fixtures"
         fixtures.mkdir()
         for name in ("command.json", "result.json"):
@@ -99,6 +102,13 @@ class ParallelHeavyTest(unittest.TestCase):
             call = json.loads(line)
             self.assertEqual("-s", call[0], call)
             self.assertIn(call[1], ("emulator-5554", "emulator-5556"))
+        gradle = [json.loads(line) for line in (self.adb_state / "gradle-calls.jsonl").read_text().splitlines()]
+        self.assertEqual(3, len(gradle))
+        self.assertEqual({"mobile", "tv"}, {c["app"] for c in gradle})
+        for call in gradle:
+            self.assertEqual(ph.DEVICES[call["app"]]["serial"], call["serial"])
+            self.assertEqual(f":{call['app']}:connectedDebugAndroidTest", call["task"])
+            self.assertEqual(COMMIT, call["options"]["screenEvidenceCommit"])
         result = json.loads((self.parallel_out / "mobile/run.json").read_text())["resultReplay"][FLOW]
         self.assertEqual("Test Kid Rohan", result["kidName"])
         self.assertEqual("live", result["transport"])
@@ -112,11 +122,11 @@ class ParallelHeavyTest(unittest.TestCase):
         self.assertFalse((self.parallel_out / "mobile/evidence" / FLOW / "result.json").exists())
         # The cross-app test is never rerun with fixture data.
         calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
-        remaining = [c for c in calls if c[2] == "shell" and "am instrument" in c[3]
-                     and "screenEvidenceBridgePort" not in c[3]]
+        gradle = [json.loads(line) for line in (self.adb_state / "gradle-calls.jsonl").read_text().splitlines()]
+        remaining = [c for c in gradle if "screenEvidenceBridgePort" not in c["options"]]
         self.assertEqual(1, len(remaining))
-        self.assertNotIn("parentSendsQuizAndReceivesResultForSameChild", remaining[0][3])
-        self.assertIn("unreachableTvShowsErrorAndSavesNoResult", remaining[0][3])
+        self.assertNotIn("parentSendsQuizAndReceivesResultForSameChild", remaining[0]["options"]["class"])
+        self.assertIn("unreachableTvShowsErrorAndSavesNoResult", remaining[0]["options"]["class"])
 
     def test_missing_tv_result_fails_without_fallback(self):
         self.assert_exchange_failed("missing-result")
@@ -140,6 +150,27 @@ class ParallelHeavyTest(unittest.TestCase):
         tests = se.read_tests(self.parallel_out / "mobile/test-results")
         self.assertEqual("failed", tests["com.kaushalya.interrupter.AuthViewModelTest#hanging"])
         self.assertTrue((self.parallel_out / "mobile/logs/remaining-logcat.txt").exists())
+
+    def test_gradle_failure_remains_a_failure(self):
+        code, reported, _ = self.run_gate("gradle-failure")
+        self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
+        self.assertIn("connectedDebugAndroidTest did not finish successfully", self.logs.getvalue())
+
+    def test_missing_gradle_report_fails(self):
+        stale = self.root / "tv/build/outputs/androidTest-results/connected/debug"
+        stale.mkdir(parents=True)
+        (stale / "TEST-stale.xml").write_text(
+            '<testsuite><testcase classname="OldTest" name="old"/></testsuite>'
+        )
+        code, reported, _ = self.run_gate("missing-report")
+        self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
+        self.assertNotIn("OldTest#old", se.read_tests(self.parallel_out / "tv/test-results"))
+        self.assertIn("produced no result", self.logs.getvalue())
+
+    def test_results_from_wrong_emulator_fail(self):
+        code, reported, _ = self.run_gate("wrong-device")
+        self.assertEqual((1, 1), (code, reported), self.logs.getvalue())
+        self.assertIn("unexpected device", self.logs.getvalue())
 
     def test_missing_emulator_installs_and_runs_nothing(self):
         with self.assertRaisesRegex(RuntimeError, "tests were not started"):

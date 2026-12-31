@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+import json, os, shlex, subprocess, sys, time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+state = Path(os.environ["FAKE_ADB_STATE"])
+root = Path(os.environ["FAKE_ADB_ROOT"])
+mode = os.environ.get("FAKE_ADB_MODE", "success")
+serial = os.environ.get("ANDROID_SERIAL")
+apps = {"emulator-5554": "mobile", "emulator-5556": "tv"}
+if serial not in apps:
+    sys.exit("Gradle did not receive a known ANDROID_SERIAL")
+app = apps[serial]
+tasks = [a for a in sys.argv[1:] if a.endswith(":connectedDebugAndroidTest")]
+if tasks != [f":{app}:connectedDebugAndroidTest"]:
+    sys.exit("wrong connected test task for " + serial)
+if Path.cwd().resolve() != root.resolve():
+    sys.exit("Gradle started in the wrong directory")
+if os.environ.get("SCREEN_EVIDENCE_CONNECTED") != "1":
+    sys.exit("connected test configuration is missing")
+
+prefix = "-Pandroid.testInstrumentationRunnerArguments."
+opts = {}
+for arg in sys.argv[1:]:
+    if arg.startswith(prefix):
+        key, value = arg[len(prefix):].split("=", 1)
+        opts[key] = value
+with (state / "gradle-calls.jsonl").open("a") as f:
+    f.write(json.dumps({"app": app, "serial": serial, "task": tasks[0], "options": opts}) + "\n")
+
+cmd = ["am", "instrument", "-w", "-r"]
+for key, value in opts.items():
+    cmd += ["-e", key, value]
+process = subprocess.Popen(
+    ["adb", "-s", serial, "shell", shlex.join(cmd)],
+    stdout=subprocess.PIPE, text=True,
+)
+output, _ = process.communicate()
+suite = ET.Element("testsuite", name=app)
+props = ET.SubElement(suite, "properties")
+device = serial
+if mode == "wrong-device":
+    device = "emulator-5556" if app == "mobile" else "emulator-5554"
+ET.SubElement(props, "property", name="device", value=device + " - 14")
+bundle = {}
+failed = False
+for line in output.splitlines():
+    if line.startswith("INSTRUMENTATION_STATUS: "):
+        key, _, value = line[len("INSTRUMENTATION_STATUS: "):].partition("=")
+        bundle[key] = value
+    elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+        code = int(line.split(": ", 1)[1])
+        if code != 1:
+            case = ET.SubElement(suite, "testcase", classname=bundle["class"], name=bundle["test"])
+            if code in (-1, -2):
+                ET.SubElement(case, "failure").text = bundle.get("stack", "")
+                failed = True
+            elif code in (-3, -4):
+                ET.SubElement(case, "skipped")
+        bundle = {}
+
+out = root / app / "build/outputs/androidTest-results/connected/debug"
+out.mkdir(parents=True, exist_ok=True)
+print(f"Starting {len(suite.findall('testcase'))} tests on {device} - 14", flush=True)
+if mode != "missing-report":
+    ET.ElementTree(suite).write(out / "TEST-device.xml", encoding="utf-8")
+if mode == "gradle-failure":
+    print("* What went wrong:")
+    print("Gradle failed after running tests")
+    sys.exit(1)
+sys.exit(1 if failed or process.returncode else 0)

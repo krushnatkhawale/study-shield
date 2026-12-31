@@ -89,22 +89,63 @@ class TvQuizFlowEvidenceTest {
             evidence.capture("before-answer")
 
             questions.forEachIndexed { index, question ->
-                waitFor(question.question)
-                compose.waitUntil(10_000) {
-                    compose.onAllNodes(isFocused() and hasText(question.options.first())).fetchSemanticsNodes().isNotEmpty()
-                }
-                when (val correct = question.options.indexOf(question.answer)) {
-                    0 -> Unit
-                    1 -> key(KeyEvent.KEYCODE_DPAD_RIGHT)
-                    2 -> key(KeyEvent.KEYCODE_DPAD_DOWN)
-                    3 -> {
-                        key(KeyEvent.KEYCODE_DPAD_DOWN)
-                        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+                try {
+                    waitFor(question.question)
+                    if (index > 0) {
+                        // QuizUI requests initial focus only for the first question.
+                        // Later questions retain the previous answer's position.
+                        // Move back to the first option with the remote control.
+                        compose.waitUntil(10_000) {
+                            question.options.any { option ->
+                                compose.onAllNodes(isFocused() and hasText(option))
+                                    .fetchSemanticsNodes().isNotEmpty()
+                            }
+                        }
+                        val focused = question.options.indexOfFirst { option ->
+                            compose.onAllNodes(isFocused() and hasText(option))
+                                .fetchSemanticsNodes().isNotEmpty()
+                        }
+                        when (focused) {
+                            0 -> Unit
+                            1 -> key(KeyEvent.KEYCODE_DPAD_LEFT)
+                            2 -> key(KeyEvent.KEYCODE_DPAD_UP)
+                            3 -> {
+                                key(KeyEvent.KEYCODE_DPAD_UP)
+                                key(KeyEvent.KEYCODE_DPAD_LEFT)
+                            }
+                            else -> fail("No answer is focused for question ${index + 1}")
+                        }
                     }
-                    else -> fail("Unexpected answer index $correct for question $index")
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodes(isFocused() and hasText(question.options.first())).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    when (val correct = question.options.indexOf(question.answer)) {
+                        0 -> Unit
+                        1 -> key(KeyEvent.KEYCODE_DPAD_RIGHT)
+                        2 -> key(KeyEvent.KEYCODE_DPAD_DOWN)
+                        3 -> {
+                            key(KeyEvent.KEYCODE_DPAD_DOWN)
+                            key(KeyEvent.KEYCODE_DPAD_RIGHT)
+                        }
+                        else -> fail("Unexpected answer index $correct for question $index")
+                    }
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodes(isFocused() and hasText(question.answer)).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    compose.onNode(hasText(question.answer)).assertIsFocused()
+                    key(KeyEvent.KEYCODE_DPAD_CENTER)
+                } catch (e: ComposeTimeoutException) {
+                    val tree = try {
+                        compose.onAllNodes(isRoot()).printToString()
+                    } catch (diagnostic: Throwable) {
+                        "Could not read Compose semantics: $diagnostic"
+                    }
+                    android.util.Log.e("TvQuizFlowEvidenceTest", "Question ${index + 1} timed out\n$tree", e)
+                    throw AssertionError(
+                        "Question " + (index + 1) + " (" + question.question + ") timed out waiting for D-pad focus." + "\n" + tree,
+                        e
+                    )
                 }
-                compose.onNode(hasText(question.answer)).assertIsFocused()
-                key(KeyEvent.KEYCODE_DPAD_CENTER)
             }
 
             waitFor("2 out of 2 correct")

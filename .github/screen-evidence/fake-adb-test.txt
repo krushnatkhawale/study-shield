@@ -68,7 +68,7 @@ elif cmd[0] == "pull":
         sys.exit(1)
     shutil.copytree(src, cmd[2])
 elif cmd[0] == "logcat":
-    print("diagnostic log")
+    print((dev / "logcat").read_text() if (dev / "logcat").exists() else "diagnostic log")
 elif cmd[0] == "shell":
     c = shlex.split(cmd[1])
     if c[:3] == ["pm", "path", "com.kaushalya.interrupter"]:
@@ -137,6 +137,9 @@ elif cmd[0] == "shell":
                     sys.stdout.write("INSTRUMENTATION_STATUS: class=com.kaushalya.interrupter.AuthViewModelTest\n")
                     sys.stdout.write("INSTRUMENTATION_STATUS: test=hanging\n")
                     sys.stdout.write("INSTRUMENTATION_STATUS_CODE: 1\n")
+                    (dev / "logcat").write_text(
+                        "01-01 00:00:00.000  100  101 I TestRunner: started: hanging(com.kaushalya.interrupter.AuthViewModelTest)\n"
+                    )
                     sys.stdout.flush()
                     time.sleep(30)
             except Exception as e:

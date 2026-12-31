@@ -62,3 +62,17 @@ configurations.matching { it.name.toLowerCase().contains('screenshottest') }.con
         }
     }
 }
+
+// Force fresh connected tests and verify the assigned emulator in the parallel gate.
+if (System.getenv('SCREEN_EVIDENCE_CONNECTED') == '1') {
+    tasks.matching { it.name == 'connectedDebugAndroidTest' }.configureEach { task ->
+        task.outputs.upToDateWhen { false }
+        task.doFirst {
+            def serial = System.getenv('ANDROID_SERIAL')
+            if (!serial) {
+                throw new GradleException('ANDROID_SERIAL is required for parallel connected tests')
+            }
+            logger.lifecycle('[' + project.name + '] ' + task.path + ' is using ' + serial + '.')
+        }
+    }
+}
