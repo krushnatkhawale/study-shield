@@ -230,10 +230,75 @@ jobs:
           path: build/screen-evidence-input/tv/
           if-no-files-found: ignore
 
+  heavy-mobile-result:
+    name: Heavy gate (mobile receives TV result)
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [heavy-mobile, heavy-tv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download initial mobile output
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: screen-evidence-raw-mobile
+          path: build/screen-evidence-input/mobile
+      - name: Download TV result
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: screen-evidence-raw-tv
+          path: build/screen-evidence-input/tv
+      - name: Check whether mobile must receive a TV result
+        id: replay
+        run: python3 .github/screen-evidence/screen_evidence.py needs-replay --github-output "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        if: steps.replay.outputs.needed == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Setup Android SDK
+        if: steps.replay.outputs.needed == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Build mobile instrumented tests
+        if: steps.replay.outputs.needed == 'true'
+        run: ./gradlew :mobile:assembleDebug :mobile:assembleDebugAndroidTest
+      - name: Enable KVM
+        if: steps.replay.outputs.needed == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run mobile tests with the TV result
+        if: steps.replay.outputs.needed == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final
+      - name: Keep mobile output when no cross-app flow is selected
+        if: steps.replay.outputs.needed == 'false'
+        run: python3 .github/screen-evidence/screen_evidence.py replay --previous build/screen-evidence-input --out build/screen-evidence-final
+      - name: Upload final mobile output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-evidence-final-mobile
+          path: build/screen-evidence-final/mobile/
+          if-no-files-found: ignore
+
   screen-evidence:
     name: Screen evidence report
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [heavy-mobile, heavy-tv]
+    needs: [heavy-mobile, heavy-tv, heavy-mobile-result]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -243,7 +308,7 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
-          name: screen-evidence-raw-mobile
+          name: screen-evidence-final-mobile
           path: build/screen-evidence-input/mobile
       - name: Download TV output
         uses: actions/download-artifact@v4
@@ -259,7 +324,7 @@ jobs:
             --commit "$(git rev-parse HEAD)" \
             --artifact screen-evidence \
             --summary "$GITHUB_STEP_SUMMARY" \
-            --require-heavy-gates
+            --require-heavy-gates --require-result-replay
       - name: Upload labeled screen evidence
         if: always()
         uses: actions/upload-artifact@v4

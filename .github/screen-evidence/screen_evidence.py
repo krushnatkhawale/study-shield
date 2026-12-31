@@ -263,6 +263,20 @@ def report(args) -> int:
 
         if definition.get("crossApp"):
             cross = check_cross_app(inputs, flow)
+            replay = gates["mobile"].get("resultReplay")
+            record = replay.get(flow) if isinstance(replay, dict) else None
+            if isinstance(record, dict) and record.get("status") == "failed":
+                cross["mobile"].append("mobile result replay failed: " + str(record.get("reason", "")))
+            elif getattr(args, "require_result_replay", False):
+                if not isinstance(record, dict) or record.get("status") != "passed" or record.get("source") != "tv":
+                    cross["mobile"].append("mobile was not run again with the result returned by TV")
+                else:
+                    mobile_result = read_object(inputs / "mobile" / "evidence" / flow / "result.json")
+                    tv_result = read_object(inputs / "tv" / "evidence" / flow / "result.json")
+                    if mobile_result is None or tv_result is None or mobile_result != tv_result:
+                        cross["mobile"].append("mobile replay result is not the exact result returned by TV")
+                    elif mobile_result.get("kidName") != record.get("kidName"):
+                        cross["mobile"].append("kidName differs from the mobile replay record")
             for row in rows:
                 if row["flow"] == flow and cross.get(row["app"]):
                     row["reasons"].extend(cross[row["app"]])
@@ -468,6 +482,8 @@ def run_gradle(args) -> int:
                     subprocess.run(["adb", "shell", "chmod", "644", dest], check=True)
                     argument = "screenEvidenceResult" if app == "mobile" else "screenEvidenceCommand"
                     transfers[argument] = dest
+                elif app == "mobile":
+                    raise OSError(f"{flow}: TV result is missing; mobile was not run with a fallback fixture")
                 else:
                     print(f"{app}: {flow}: no transferred {kind} from {other}; using shared fixture")
 
@@ -533,6 +549,202 @@ def mark_missing_test(out: Path, test: str) -> None:
     ET.ElementTree(suite).write(dest / (method + "-missing.xml"), encoding="utf-8")
 
 
+def cross_flows(data: dict) -> list[str]:
+    return [
+        f for f in data["selected"]
+        if data["flows"].get(f, {}).get("crossApp")
+    ]
+
+
+def read_object(path: Path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def replay_mobile(args) -> int:
+    """Run mobile cross-app tests again using only the results returned by TV."""
+    root = Path(args.root).resolve()
+    data = load(Path(args.config) if args.config else root / DEFAULT_CONFIG)
+    commit = args.commit or git_commit(root)
+    previous = Path(args.previous).resolve()
+    out = Path(args.out).resolve() / "mobile"
+    if out == previous / "mobile":
+        raise ValueError("replay output must be different from the initial mobile output")
+    if out.exists():
+        shutil.rmtree(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    initial = previous / "mobile"
+    if initial.is_dir():
+        shutil.copytree(initial, out)
+    else:
+        out.mkdir(parents=True)
+
+    flows = cross_flows(data)
+    state = read_object(out / "run.json") or {
+        "status": "unavailable", "commit": commit,
+        "reason": "initial mobile heavy gate did not run or produced no result",
+    }
+    replay_state = {}
+    state["resultReplay"] = replay_state
+    errors = []
+
+    def fail(flow, reason):
+        errors.append(reason)
+        replay_state[flow] = {"status": "failed", "reason": reason}
+        print(f"mobile: {flow}: {reason}", file=sys.stderr)
+
+    device_dir = "/sdcard/Download/study-shield-evidence/mobile"
+    try:
+        for flow in flows:
+            flow_base = out / "evidence" / flow
+            tv_base = previous / "tv" / "evidence" / flow
+            tv_result_path = tv_base / "result.json"
+            tv_result = read_object(tv_result_path)
+            mobile_command = read_object(flow_base / "command.json")
+            tv_command = read_object(tv_base / "command.json")
+            problem = None
+
+            if tv_result is None:
+                problem = "TV result is missing or invalid; mobile replay did not use a fallback fixture"
+            elif mobile_command is None or tv_command is None:
+                problem = "mobile or TV command is missing; cannot verify the TV result"
+            else:
+                names = {
+                    "mobile command": mobile_command.get("kidName"),
+                    "TV command": tv_command.get("kidName"),
+                    "TV result": tv_result.get("kidName"),
+                }
+                expected = names["mobile command"]
+                if not isinstance(expected, str) or not expected or any(n != expected for n in names.values()):
+                    problem = f"kidName differs; cannot return TV result to mobile: {names}"
+
+            for app, directory in (("mobile", initial), ("tv", previous / "tv")):
+                if problem:
+                    break
+                gate = read_object(directory / "run.json")
+                spec = data["flows"][flow]["apps"].get(app)
+                if gate is None or not spec:
+                    problem = f"{app} heavy gate or flow test is missing; cannot replay mobile"
+                    break
+                if gate.get("commit") != commit:
+                    problem = f"{app} heavy gate ran on a different commit: {gate.get('commit')}"
+                    break
+                if app == "tv":
+                    key = spec["testClass"] + "#" + spec["testMethod"]
+                    if read_tests(directory / "test-results").get(key) != "passed":
+                        problem = f"TV UI test did not pass: {key}"
+
+            spec = data["flows"][flow]["apps"].get("mobile")
+            if not problem and (not spec or test_kind(root, "mobile", spec) != "ui"):
+                problem = "no matching mobile UI test for replay"
+
+            initial_evidence = flow_base
+
+            if not problem:
+                transferred = f"/data/local/tmp/study-shield-{flow}-result.json"
+                replay = out / "replay"
+                shutil.rmtree(replay, ignore_errors=True)
+                try:
+                    devices = command(["adb", "devices"], check=True, capture_output=True).stdout
+                    connected = [
+                        line for line in devices.splitlines()[1:]
+                        if line.strip().endswith("\tdevice")
+                    ]
+                    if len(connected) != 1:
+                        raise RuntimeError(f"expected one connected Android device, found {len(connected)}")
+
+                    additional = root / "mobile/build/outputs/connected_android_test_additional_output"
+                    results = root / "mobile/build/outputs/androidTest-results/connected"
+                    shutil.rmtree(additional, ignore_errors=True)
+                    shutil.rmtree(results, ignore_errors=True)
+                    subprocess.run(["adb", "shell", "rm", "-rf", device_dir], check=True)
+                    subprocess.run(["adb", "push", str(tv_result_path), transferred], check=True)
+                    subprocess.run(["adb", "shell", "chmod", "644", transferred], check=True)
+
+                    key = spec["testClass"] + "#" + spec["testMethod"]
+                    prefix = "-Pandroid.testInstrumentationRunnerArguments."
+                    cmd = [
+                        str(root / "gradlew"), ":mobile:connectedDebugAndroidTest",
+                        prefix + "screenEvidenceFlows=" + flow,
+                        prefix + "screenEvidenceCommit=" + commit,
+                        prefix + "class=" + key,
+                        prefix + "screenEvidenceResult=" + transferred,
+                    ]
+                    code = subprocess.run(cmd, cwd=root).returncode
+                    replay.mkdir(parents=True, exist_ok=True)
+                    if results.exists():
+                        shutil.copytree(results, replay / "test-results")
+                    candidates = [p for p in additional.rglob("screen-evidence") if p.is_dir()] if additional.exists() else []
+                    pulled = replay / "device-downloads"
+                    subprocess.run(["adb", "pull", device_dir, str(pulled)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if pulled.exists():
+                        candidates.append(pulled)
+                    for base in candidates:
+                        source = base / flow
+                        if source.is_dir():
+                            dest = replay / "evidence" / flow
+                            dest.mkdir(parents=True, exist_ok=True)
+                            for p in source.iterdir():
+                                if p.is_file():
+                                    shutil.copy2(p, dest / p.name)
+
+                    # Replace initial cross-app evidence with evidence from the replay.
+                    shutil.rmtree(initial_evidence, ignore_errors=True)
+                    new = replay / "evidence" / flow
+                    if new.exists():
+                        shutil.copytree(new, initial_evidence)
+                    replay_results = replay / "test-results"
+                    dest = out / "test-results" / "replay" / flow
+                    shutil.rmtree(dest, ignore_errors=True)
+                    if replay_results.exists():
+                        shutil.copytree(replay_results, dest)
+
+                    replay_status = read_tests(replay_results).get(key)
+                    received = read_object(new / "result.json")
+                    if code != 0 or replay_status != "passed":
+                        problem = f"mobile replay with TV result failed (exit {code}, test {replay_status or 'not run'})"
+                        if replay_status is None:
+                            mark_missing_test(out, key)
+                    elif received is None:
+                        problem = "mobile replay did not record the received result"
+                    elif received.get("kidName") != tv_result.get("kidName") or received.get("kidName") != mobile_command.get("kidName"):
+                        problem = (
+                            f"kidName differs after mobile replay: mobile received {received.get('kidName')!r}, "
+                            f"TV returned {tv_result.get('kidName')!r}"
+                        )
+                    elif received != tv_result:
+                        problem = "mobile replay result is not the exact result returned by TV"
+                    else:
+                        replay_state[flow] = {
+                            "status": "passed",
+                            "kidName": tv_result.get("kidName"),
+                            "source": "tv",
+                        }
+                except (OSError, subprocess.CalledProcessError, RuntimeError) as e:
+                    problem = f"mobile replay unable to run: {e}"
+                finally:
+                    subprocess.run(["adb", "shell", "rm", "-f", transferred],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    shutil.rmtree(replay, ignore_errors=True)
+
+            if problem:
+                fail(flow, problem)
+
+    finally:
+        if errors:
+            reason = "; ".join(errors)
+            if state.get("status") != "passed" and state.get("reason"):
+                reason = str(state["reason"]) + "; " + reason
+            state["status"] = "failed"
+            state["reason"] = reason
+        (out / "run.json").write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return 1 if errors else 0
+
+
 def select(args) -> int:
     root = Path(args.root).resolve()
     data = load(Path(args.config) if args.config else root / DEFAULT_CONFIG)
@@ -555,6 +767,16 @@ def select(args) -> int:
     return 1 if failed else 0
 
 
+def needs_replay(args) -> int:
+    root = Path(args.root).resolve()
+    data = load(Path(args.config) if args.config else root / DEFAULT_CONFIG)
+    needed = bool(cross_flows(data))
+    with open(args.github_output, "a", encoding="utf-8") as f:
+        f.write("needed=" + ("true" if needed else "false") + "\n")
+    print("Mobile result replay is required." if needed else "No cross-app flow was selected.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".")
@@ -572,6 +794,16 @@ def main() -> int:
     p.add_argument("--previous")
     p.set_defaults(func=run_gradle)
 
+    p = sub.add_parser("replay")
+    p.add_argument("--previous", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--commit")
+    p.set_defaults(func=replay_mobile)
+
+    p = sub.add_parser("needs-replay")
+    p.add_argument("--github-output", required=True)
+    p.set_defaults(func=needs_replay)
+
     p = sub.add_parser("report")
     p.add_argument("--inputs", required=True)
     p.add_argument("--out", required=True)
@@ -579,6 +811,7 @@ def main() -> int:
     p.add_argument("--artifact", default="screen-evidence")
     p.add_argument("--summary")
     p.add_argument("--require-heavy-gates", action="store_true")
+    p.add_argument("--require-result-replay", action="store_true")
     p.set_defaults(func=report)
 
     args = parser.parse_args()

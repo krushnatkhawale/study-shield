@@ -279,5 +279,210 @@ class ScreenEvidenceTest(unittest.TestCase):
         self.assertEqual("unavailable", state["status"])
 
 
+class MobileResultReplayTest(unittest.TestCase):
+    setUp = ScreenEvidenceTest.setUp
+    save_config = ScreenEvidenceTest.save_config
+    write_tests = ScreenEvidenceTest.write_tests
+    populate = ScreenEvidenceTest.populate
+    run_report = ScreenEvidenceTest.run_report
+    rows = ScreenEvidenceTest.rows
+    screenshot = ScreenEvidenceTest.screenshot
+
+    def replay(self, no_device=False, mobile_fallback=False, gradle_fails=False):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        self.save_config()
+        self.final = self.base / "final"
+        self.gradle_calls = []
+        self.pushed = None
+        root = self.root
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["adb", "push"]:
+                self.pushed = json.loads(Path(cmd[2]).read_text())
+            elif cmd[0].endswith("gradlew"):
+                self.gradle_calls.append(cmd)
+                build = root / "mobile/build/outputs"
+                output = build / "connected_android_test_additional_output/debug/device/screen-evidence" / FLOW
+                shutil.copytree(self.inputs / "mobile/evidence" / FLOW, output)
+                result = self.fixture_result if mobile_fallback else self.pushed
+                (output / "result.json").write_text(json.dumps(result))
+                # Mark replay screenshots so the test can distinguish them from initial ones.
+                image = Image.new("RGB", (100, 160), "white")
+                ImageDraw.Draw(image).rectangle((10, 10, 60, 80), fill="green")
+                for p in output.glob("*.png"):
+                    image.save(p)
+                dest = build / "androidTest-results/connected/TEST.xml"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                cls, method = se.selected_tests(root, self.config, "mobile", cross_only=True)[0].split("#")
+                inner = "<failure message='replay failed'/>" if gradle_fails else ""
+                dest.write_text(
+                    f'<testsuite><testcase classname="{cls}" name="{method}">{inner}</testcase></testsuite>'
+                )
+                return SimpleNamespace(returncode=1 if gradle_fails else 0)
+            return SimpleNamespace(returncode=1 if cmd[:2] == ["adb", "pull"] else 0)
+
+        devices = "List of devices attached\n" + ("" if no_device else "emulator-5554\tdevice\n")
+        args = argparse.Namespace(root=str(root), config=None, previous=str(self.inputs),
+                                  out=str(self.final), commit=COMMIT)
+        with mock.patch.object(se, "command", return_value=SimpleNamespace(stdout=devices)), \
+             mock.patch.object(se.subprocess, "run", side_effect=fake_run), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return se.replay_mobile(args)
+
+    def prepare_tv_result(self):
+        p = self.inputs / "tv/evidence" / FLOW / "result.json"
+        self.fixture_result = json.loads(p.read_text())
+        result = dict(self.fixture_result)
+        result["completedAt"] += 12345
+        result["fastAnswerCount"] = 1
+        p.write_text(json.dumps(result))
+        return result
+
+    def final_report(self):
+        original = self.inputs
+        combined = self.base / "combined"
+        shutil.rmtree(combined, ignore_errors=True)
+        shutil.copytree(self.final / "mobile", combined / "mobile")
+        shutil.copytree(original / "tv", combined / "tv")
+        self.final_original = combined
+        self.save_config()
+        args = argparse.Namespace(
+            root=str(self.root), config=None, inputs=str(combined), out=str(self.out),
+            commit=COMMIT, artifact="screen-evidence", summary=None,
+            require_heavy_gates=True, require_result_replay=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = se.report(args)
+        return code, json.loads((self.out / "report.json").read_text())
+
+    def assert_mobile_missing(self, data, text):
+        row = self.rows(data)[(FLOW, "mobile")]
+        self.assertEqual("missing", row["status"], row)
+        self.assertEqual([], row["screenshots"])
+        self.assertIn(text, " ".join(row["reasons"]))
+
+    def test_mobile_replay_receives_actual_tv_result(self):
+        actual = self.prepare_tv_result()
+        self.assertEqual(0, self.replay())
+        self.assertEqual(1, len(self.gradle_calls))
+        cmd = self.gradle_calls[0]
+        prefix = "-Pandroid.testInstrumentationRunnerArguments."
+        self.assertIn(":mobile:connectedDebugAndroidTest", cmd)
+        self.assertIn(prefix + "screenEvidenceFlows=" + FLOW, cmd)
+        self.assertIn(
+            prefix + "class=com.kaushalya.interrupter.evidence.MobileQuizFlowEvidenceTest#parentSendsQuizAndReceivesResultForSameChild",
+            cmd,
+        )
+        self.assertTrue(any(c.startswith(prefix + "screenEvidenceResult=") for c in cmd))
+        self.assertEqual(actual, self.pushed)
+        mobile = self.final / "mobile/evidence"
+        self.assertEqual(actual, json.loads((mobile / FLOW / "result.json").read_text()))
+        with Image.open(self.screenshot()) as before:
+            self.assertEqual((0, 0, 255), before.convert("RGB").getpixel((20, 20)))
+        replayed = mobile / FLOW / self.screenshot().name
+        with Image.open(replayed) as after:
+            self.assertEqual((0, 128, 0), after.convert("RGB").getpixel((20, 20)))
+        # Other selected flows keep their original evidence.
+        self.assertEqual(
+            sorted(p.name for p in (self.inputs / "mobile/evidence" / SECOND).iterdir()),
+            sorted(p.name for p in (mobile / SECOND).iterdir()),
+        )
+        code, data = self.final_report()
+        self.assertEqual(0, code, data)
+
+    def test_missing_tv_result_fails_without_fixture_fallback(self):
+        self.prepare_tv_result()
+        (self.inputs / "tv/evidence" / FLOW / "result.json").unlink()
+        self.assertEqual(1, self.replay())
+        self.assertEqual([], self.gradle_calls)
+        self.assertIsNone(self.pushed)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "TV result is missing")
+
+    def test_invalid_tv_result_fails(self):
+        self.prepare_tv_result()
+        (self.inputs / "tv/evidence" / FLOW / "result.json").write_text("not json")
+        self.assertEqual(1, self.replay())
+        self.assertEqual([], self.gradle_calls)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "TV result is missing or invalid")
+
+    def test_tv_result_for_different_kid_fails(self):
+        result = self.prepare_tv_result()
+        result["kidName"] = "Test Kid Asha"
+        (self.inputs / "tv/evidence" / FLOW / "result.json").write_text(json.dumps(result))
+        self.assertEqual(1, self.replay())
+        self.assertEqual([], self.gradle_calls)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "kidName differs")
+
+    def test_replay_rejects_fixture_fallback_even_with_same_kid(self):
+        self.prepare_tv_result()
+        self.assertEqual(1, self.replay(mobile_fallback=True))
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "not the exact result returned by TV")
+
+    def test_replay_device_or_test_failure_fails_report(self):
+        self.prepare_tv_result()
+        self.assertEqual(1, self.replay(no_device=True))
+        self.assertEqual([], self.gradle_calls)
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "mobile replay unable to run")
+
+        self.assertEqual(1, self.replay(gradle_fails=True))
+        code, data = self.final_report()
+        self.assertEqual(1, code)
+        self.assert_mobile_missing(data, "mobile replay with TV result failed")
+
+    def test_report_requires_mobile_replay(self):
+        args = argparse.Namespace(
+            root=str(self.root), config=None, inputs=str(self.inputs), out=str(self.out),
+            commit=COMMIT, artifact="screen-evidence", summary=None,
+            require_heavy_gates=True, require_result_replay=True,
+        )
+        self.save_config()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(1, se.report(args))
+        data = json.loads((self.out / "report.json").read_text())
+        self.assert_mobile_missing(data, "mobile was not run again")
+
+    def test_no_cross_app_selection_skips_replay_and_preserves_mobile(self):
+        self.prepare_tv_result()
+        self.config["selected"] = [SECOND]
+        self.assertEqual(0, self.replay())
+        self.assertEqual([], self.gradle_calls)
+        self.assertTrue((self.final / "mobile/evidence" / SECOND).is_dir())
+        output = self.base / "github-output"
+        args = argparse.Namespace(root=str(self.root), config=None, github_output=str(output))
+        with contextlib.redirect_stdout(io.StringIO()):
+            se.needs_replay(args)
+            self.config["selected"] = [FLOW]
+            self.save_config()
+            se.needs_replay(args)
+        self.assertEqual(["needed=false", "needed=true"], output.read_text().splitlines())
+
+    def test_workflow_replays_mobile_after_tv_before_final_report(self):
+        workflow = (REPO / ".github/workflows/ci.yml").read_text()
+        start = workflow.index("\n  heavy-mobile-result:\n")
+        end = workflow.index("\n  screen-evidence:\n")
+        replay = workflow[start:end]
+        final = workflow[end:]
+        self.assertIn("needs: [heavy-mobile, heavy-tv]", replay)
+        self.assertIn("name: screen-evidence-raw-tv", replay)
+        self.assertIn("screen_evidence.py replay --previous build/screen-evidence-input", replay)
+        self.assertIn("needs: [heavy-mobile, heavy-tv, heavy-mobile-result]", final)
+        self.assertIn("name: screen-evidence-final-mobile", final)
+        self.assertNotIn("name: screen-evidence-raw-mobile", final)
+        self.assertIn("--require-result-replay", final)
+
+
+
 if __name__ == "__main__":
     unittest.main()
