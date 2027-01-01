@@ -349,6 +349,8 @@ object QuizProtocol {
             sentAt = null,
             mobileIp = null,
             resultCallbackPort = null,
+            // FEAT-1798759301002: a runtime listener port, like resultCallbackPort.
+            heldResultPort = null,
             options = command.options?.sorted(),
             questions = command.questions?.map { it.copy(options = it.options.sorted()) }
         )

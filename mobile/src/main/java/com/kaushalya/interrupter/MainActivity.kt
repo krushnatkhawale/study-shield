@@ -46,6 +46,9 @@ import com.kaushalya.interrupter.ui.*
 import com.kaushalya.interrupter.ui.auth.AuthViewModel
 import com.kaushalya.interrupter.ui.auth.*
 import com.kaushalya.interrupter.ui.theme.InterrupterTheme
+import androidx.lifecycle.lifecycleScope
+import com.kaushalya.interrupter.data.StudyRepository
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 
@@ -391,10 +394,20 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         Log.d(TAG, "onResume: acquiring multicast lock")
         multicastLock?.acquire()
+        // FEAT-1798759301002: the parent reopened the app; ask the TV for results it held.
+        isInForeground = true
+        collectHeldResults()
+    }
+
+    /** FEAT-1798759301002: one collect request per app open, only when a TV is known. */
+    private fun collectHeldResults() {
+        if (sessionManager.lastTvIp.isNullOrBlank()) return
+        lifecycleScope.launch { StudyRepository.getInstance(applicationContext).collectHeldResults() }
     }
 
     override fun onPause() {
         super.onPause()
+        isInForeground = false
         if (multicastLock?.isHeld == true) {
             Log.d(TAG, "onPause: releasing multicast lock")
             multicastLock?.release()
@@ -402,6 +415,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** FEAT-1798759301002: true between onResume and onPause, so held results are collected only while open. */
+        @Volatile
+        var isInForeground: Boolean = false
+            private set
         private const val TAG = "MainActivity"
     }
 }

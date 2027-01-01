@@ -187,6 +187,8 @@ class TvServerService : Service() {
                     if (receivedData != null) {
                         try {
                             val command = json.decodeFromString<InterruptionCommand>(receivedData)
+                            // FEAT-1798759301002: a phone that offers heldResultPort collects held results.
+                            HeldResultDelivery.onCommandReceived(this, receivedData)
                             handleCommand(command, save = true)
                         } catch (e: Exception) {
                             Log.e("TvServerService", "Failed to parse JSON", e)

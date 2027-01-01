@@ -37,6 +37,11 @@ class StudyRepository private constructor(private val context: Context) {
     private val quizResultRepository = QuizResultRepository.getInstance(context)
     private var resultCallbackSocket: ServerSocket? = null
 
+    // FEAT-1798759301002: listener for results the TV held. Accepts repeated connections while
+    // the app process lives.
+    private var heldResultSocket: ServerSocket? = null
+    private val heldSaveLock = Any()
+
     fun startDiscovery() {
         Log.d("StudyRepository", "Starting NSD discovery for '_interrupter._tcp'...")
         stopDiscovery()
@@ -123,7 +128,7 @@ class StudyRepository private constructor(private val context: Context) {
         try {
             // Fresh send timestamp on every (re)send so the TV can drop stale replays.
             // Scheduled-worker retries re-stamp here instead of carrying the enqueue time.
-            val stamped = command.copy(sentAt = System.currentTimeMillis())
+            val stamped = command.copy(sentAt = System.currentTimeMillis(), heldResultPort = heldResultPort())
             val isQuiz = stamped.type == "MCQ" || stamped.type == "FITB"
             val finalCommand = if (isQuiz) {
                 try {
@@ -173,7 +178,8 @@ class StudyRepository private constructor(private val context: Context) {
             val probe = InterruptionCommand(
                 type = "TTS_CAP_CHECK",
                 mobileIp = mobileIp,
-                resultCallbackPort = port
+                resultCallbackPort = port,
+                heldResultPort = heldResultPort()
             )
             val socket = Socket().apply { connect(java.net.InetSocketAddress(ip, 8888), 2000) }
             val out = PrintWriter(socket.getOutputStream(), true)
@@ -198,6 +204,126 @@ class StudyRepository private constructor(private val context: Context) {
             try { server?.close() } catch (_: Exception) {}
             Log.w("StudyRepository", "TTS capability probe failed: ${e.message}")
             Result.failure(e)
+        }
+    }
+
+    /**
+     * FEAT-1798759301002: port of the held-result listener, started on first use. Null when the
+     * listener cannot start; commands are then sent without heldResultPort, as older phones do.
+     */
+    fun heldResultPort(): Int? = synchronized(this) {
+        heldResultSocket?.takeIf { !it.isClosed }?.let { return it.localPort }
+        try {
+            val server = ServerSocket(0)
+            heldResultSocket = server
+            Thread { acceptHeldResults(server) }.apply { isDaemon = true }.start()
+            Log.d("StudyRepository", "Held-result listener on port ${server.localPort}")
+            server.localPort
+        } catch (e: Exception) {
+            Log.e("StudyRepository", "Failed to start held-result listener", e)
+            null
+        }
+    }
+
+    private fun acceptHeldResults(server: ServerSocket) {
+        while (!server.isClosed) {
+            val client = try {
+                server.accept()
+            } catch (e: Exception) {
+                if (!server.isClosed) Log.e("StudyRepository", "Held-result listener error", e)
+                return
+            }
+            Thread { readHeldResults(client) }.apply { isDaemon = true }.start()
+        }
+    }
+
+    /** Reads one JSON line per held result until the TV closes the connection. */
+    private fun readHeldResults(client: Socket) {
+        try {
+            client.use {
+                val reader = BufferedReader(InputStreamReader(it.getInputStream()))
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
+                    try {
+                        saveHeldResult(line)
+                    } catch (e: Exception) {
+                        // A malformed line is skipped; later lines on the same connection are still saved.
+                        Log.e("StudyRepository", "Skipping malformed held quiz result", e)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("StudyRepository", "Held-result connection error", e)
+        }
+    }
+
+    private fun saveHeldResult(line: String) {
+        val message = try {
+            json.decodeFromString<QuizResultMessage>(line)
+        } catch (e: Exception) {
+            // Malformed optional missed-question details must not lose the score.
+            MissedQuestionsStorage.decodeSummaryWithoutDetails(line) ?: throw e
+        }
+        val sessionManager = SessionManager(context)
+        runBlocking {
+            val childName = message.kidName ?: resolveChildName(sessionManager)
+            synchronized(heldSaveLock) {
+                runBlocking {
+                    val duplicates = database.quizResultDao().countMatchingResults(
+                        message.completedAt, childName, message.contentName, message.score, message.totalQuestions
+                    )
+                    if (duplicates > 0) {
+                        Log.d("StudyRepository", "Held quiz result already stored; skipping duplicate")
+                        return@runBlocking
+                    }
+                    quizResultRepository.saveResult(
+                        QuizResult(
+                            childName = childName,
+                            score = message.score,
+                            totalQuestions = message.totalQuestions,
+                            timeSpentSeconds = message.timeSpentSeconds,
+                            contentName = message.contentName,
+                            category = message.category,
+                            completedAt = message.completedAt,
+                            fastAnswerCount = message.fastAnswerCount,
+                            missedQuestionsJson = MissedQuestionsStorage.encodeForStorage(message.missedQuestions)
+                        )
+                    )
+                }
+            }
+        }
+        Log.d("StudyRepository", "Held quiz result saved: ${message.score}/${message.totalQuestions}")
+    }
+
+    /**
+     * FEAT-1798759301002: asks the TV the family last used to deliver results it held. Sends one
+     * TTS_CAP_CHECK with mobileIp and heldResultPort and no resultCallbackPort, so the TV shows
+     * nothing and an older TV ignores it. Does nothing when no TV is known.
+     */
+    suspend fun collectHeldResults(): Boolean = withContext(Dispatchers.IO) {
+        val tvIp = SessionManager(context).lastTvIp
+        if (tvIp.isNullOrBlank()) return@withContext false
+        val port = heldResultPort() ?: return@withContext false
+        try {
+            val mobileIp = getWifiIpAddress()
+            if (mobileIp == "0.0.0.0" || mobileIp == "Unknown") return@withContext false
+            val probe = InterruptionCommand(
+                type = "TTS_CAP_CHECK",
+                mobileIp = mobileIp,
+                heldResultPort = port,
+                sentAt = System.currentTimeMillis()
+            )
+            Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(tvIp, 8888), 2000)
+                val out = PrintWriter(socket.getOutputStream(), true)
+                out.println(json.encodeToString(probe))
+            }
+            Log.d("StudyRepository", "Asked TV ${tvIp} for held quiz results on port ${port}")
+            true
+        } catch (e: Exception) {
+            Log.w("StudyRepository", "Collecting held quiz results failed: ${e.message}")
+            false
         }
     }
 

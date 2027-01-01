@@ -165,6 +165,12 @@ elif cmd[0] == "shell":
                 elif app == "mobile" and test.endswith("#resultDetailsShowsMissedQuestionsAndUnavailableLegacyResult"):
                     src = fixtures / "evidence" / app / "missed-questions-mobile"
                     shutil.copytree(src, dev / "evidence" / "missed-questions-mobile", dirs_exist_ok=True)
+                elif app == "mobile" and test.endswith("#recoveredHeldResultIsShownOnceForTheSameChild"):
+                    src = fixtures / "evidence" / app / "held-results-mobile"
+                    shutil.copytree(src, dev / "evidence" / "held-results-mobile", dirs_exist_ok=True)
+                elif app == "tv" and test.endswith("#childFinishesWhilePhoneIsNotListeningAndHeldResultIsDeliveredOnReconnect"):
+                    src = fixtures / "evidence" / app / "held-results-tv"
+                    shutil.copytree(src, dev / "evidence" / "held-results-tv", dirs_exist_ok=True)
                 elif app == "tv" and test.endswith("#childMissesFirstQuestionWithDpadAndTvShowsNoMissedList"):
                     src = fixtures / "evidence" / app / "missed-questions-tv"
                     shutil.copytree(src, dev / "evidence" / "missed-questions-tv", dirs_exist_ok=True)

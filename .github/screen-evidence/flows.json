@@ -3,7 +3,9 @@
     "quiz-send-play-return",
     "quiz-setup-tv-unreachable",
     "missed-questions-mobile",
-    "missed-questions-tv"
+    "missed-questions-tv",
+    "held-results-mobile",
+    "held-results-tv"
   ],
   "flows": {
     "quiz-send-play-return": {
@@ -64,6 +66,31 @@
           "testMethod": "childMissesFirstQuestionWithDpadAndTvShowsNoMissedList",
           "screenshots": [
             "quiz-completed-with-missed"
+          ]
+        }
+      }
+    },
+    "held-results-mobile": {
+      "description": "Parent sends a quiz and the phone stops listening; after the parent reopens the app, the result the TV held arrives once for the same child, with its missed questions.",
+      "apps": {
+        "mobile": {
+          "testClass": "com.kaushalya.interrupter.evidence.HeldResultsEvidenceTest",
+          "testMethod": "recoveredHeldResultIsShownOnceForTheSameChild",
+          "screenshots": [
+            "held-result-recovered",
+            "held-result-detail"
+          ]
+        }
+      }
+    },
+    "held-results-tv": {
+      "description": "Child misses the first question on the TV while the phone is not listening; the completion screen is unchanged and the TV holds the result until the phone reconnects.",
+      "apps": {
+        "tv": {
+          "testClass": "com.kaushalya.interrupter.evidence.TvHeldResultsEvidenceTest",
+          "testMethod": "childFinishesWhilePhoneIsNotListeningAndHeldResultIsDeliveredOnReconnect",
+          "screenshots": [
+            "quiz-completed-held"
           ]
         }
       }

@@ -1425,32 +1425,45 @@ fun QuizResultsScreen(score: Int, total: Int, contentName: String?, category: St
         CompletionMessages.messageFor(greetingLanguage, isGoodScore, kidName)
     }
 
-    val coroutineScope = rememberCoroutineScope()
+    // FEAT-1798759301002: the application context, so the delivery thread can hold the result
+    // even after this screen closes.
+    val appContext = LocalContext.current.applicationContext
 
     val sendResult = {
-        if (mobileIp != null && callbackPort > 0) {
-            coroutineScope.launch {
+        // A plain thread, not the composition scope: the 4-second auto-close must not cancel
+        // a send that is still waiting for its connect timeout, or the hold that follows.
+        kotlin.concurrent.thread {
+            val resultMessage = QuizResultMessage(
+                score = score,
+                totalQuestions = total,
+                contentName = contentName,
+                category = category,
+                timeSpentSeconds = 0,
+                completedAt = System.currentTimeMillis(),
+                fastAnswerCount = fastAnswerCount,
+                kidName = kidName,
+                missedQuestions = missedQuestions?.let { MissedQuestions.limit(it) }
+            )
+            val line = Json.encodeToString(QuizResultMessage.serializer(), resultMessage)
+            if (mobileIp.isNullOrBlank() || callbackPort <= 0) {
+                // No live callback, for example a quiz replayed after a TV restart.
+                HeldResultStore(appContext).hold(line)
+                Log.w("InterrupterTV", "Quiz result has no callback; held for the next phone connection")
+            } else {
                 try {
-                    withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val resultMessage = QuizResultMessage(
-                            score = score,
-                            totalQuestions = total,
-                            contentName = contentName,
-                            category = category,
-                            timeSpentSeconds = 0,
-                            completedAt = System.currentTimeMillis(),
-                            fastAnswerCount = fastAnswerCount,
-                            kidName = kidName,
-                            missedQuestions = missedQuestions?.let { MissedQuestions.limit(it) }
-                        )
-                        val socket = java.net.Socket(mobileIp, callbackPort)
-                        val out = java.io.PrintWriter(socket.getOutputStream(), true)
-                        out.println(Json.encodeToString(QuizResultMessage.serializer(), resultMessage))
-                        socket.close()
+                    val socket = java.net.Socket()
+                    socket.connect(java.net.InetSocketAddress(mobileIp, callbackPort), HeldResultDelivery.CONNECT_TIMEOUT_MS)
+                    socket.use {
+                        val out = java.io.PrintWriter(it.getOutputStream(), true)
+                        out.println(line)
+                        out.flush()
+                        if (out.checkError()) throw java.io.IOException("write failed")
                     }
                     Log.d("InterrupterTV", "Quiz result sent to mobile: $score/$total")
                 } catch (e: Exception) {
                     Log.e("InterrupterTV", "Failed to send result to mobile", e)
+                    HeldResultStore(appContext).hold(line)
+                    Log.w("InterrupterTV", "Quiz result held for the next phone connection")
                 }
             }
         }

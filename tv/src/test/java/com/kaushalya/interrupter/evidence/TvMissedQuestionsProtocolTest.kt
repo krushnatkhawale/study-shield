@@ -1,5 +1,6 @@
 package com.kaushalya.interrupter.evidence
 
+import com.kaushalya.interrupter.InterruptionCommand
 import com.kaushalya.interrupter.QuizResultMessage
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,6 +40,22 @@ class TvMissedQuestionsProtocolTest {
     fun legacyResultDecodesWithNoMissedDetails() {
         val legacy = json.decodeFromString<QuizResultMessage>(QuizFlowFixtures.read("result.json"))
         assertNull(legacy.missedQuestions)
+        assertEquals(QuizFlowFixtures.KID, legacy.kidName)
+    }
+
+    @Test
+    fun interruptionCommandCopiesAgreeIncludingHeldResultPort() {
+        val mobile = ProtocolAgreement.properties(ProtocolAgreement.mobileSource(), "InterruptionCommand")
+        val tv = ProtocolAgreement.properties(ProtocolAgreement.tvSource(), "InterruptionCommand")
+        assertTrue(mobile.isNotEmpty())
+        assertEquals(mobile, tv)
+        assertEquals("sentAt: Long? = null", mobile[mobile.size - 2])
+        assertEquals("heldResultPort: Int? = null", mobile.last())
+        assertTrue(mobile.contains("kidName: String? = null"))
+
+        // A command from an older phone has no heldResultPort.
+        val legacy = json.decodeFromString<InterruptionCommand>(QuizFlowFixtures.read("command.json"))
+        assertNull(legacy.heldResultPort)
         assertEquals(QuizFlowFixtures.KID, legacy.kidName)
     }
 }

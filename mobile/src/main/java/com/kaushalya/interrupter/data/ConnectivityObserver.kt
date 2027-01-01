@@ -1,6 +1,7 @@
 package com.kaushalya.interrupter.data
 
 import android.content.Context
+import com.kaushalya.interrupter.MainActivity
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -11,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 class ConnectivityObserver private constructor(context: Context) {
 
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val appContext = context.applicationContext
     private val sessionManager = SessionManager(context)
     private val quizResultRepository = QuizResultRepository.getInstance(context)
     private val kidProfileRepository = KidProfileRepository.getInstance(context)
@@ -33,6 +35,16 @@ class ConnectivityObserver private constructor(context: Context) {
                     wasInOfflineMode = false
                     ToastHelper.show("Back online — syncing...")
                     retryPendingSyncs()
+                }
+                // FEAT-1798759301002: back on the network while the app is open; collect held results.
+                if (MainActivity.isInForeground) {
+                    Thread {
+                        try {
+                            runBlocking { StudyRepository.getInstance(appContext).collectHeldResults() }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Collecting held quiz results failed: ${e.message}")
+                        }
+                    }.start()
                 }
             }
 
