@@ -25,6 +25,7 @@ import com.kaushalya.interrupter.network.RetrofitClient
 import com.kaushalya.interrupter.ui.KidProfileViewModel
 import com.kaushalya.interrupter.ui.QuizAnalyticsScreen
 import com.kaushalya.interrupter.ui.StudyViewModel
+import com.kaushalya.interrupter.ui.SessionResultScreen
 import com.kaushalya.interrupter.ui.quiz.QuizSetupScreen
 import com.kaushalya.interrupter.ui.theme.InterrupterTheme
 import kotlinx.coroutines.flow.first
@@ -63,6 +64,8 @@ class MobileQuizScenario(private val compose: ComposeTestRule) {
     var receivedCommand: String? = null
         private set
     private var showResult by mutableStateOf(false)
+    private var showDetails by mutableStateOf(false)
+    private val detailStore = ViewModelStore()
     private var started = false
     private lateinit var kidVm: KidProfileViewModel
     private lateinit var studyVm: StudyViewModel
@@ -153,7 +156,16 @@ class MobileQuizScenario(private val compose: ComposeTestRule) {
     @Composable
     fun Content() {
         InterrupterTheme(dynamicColor = false) {
-            if (showResult) {
+            if (showDetails) {
+                val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+                val provider = ViewModelProvider(detailStore, factory)
+                SessionResultScreen(
+                    viewModel = provider[com.kaushalya.interrupter.ui.SessionResultViewModel::class.java],
+                    kidViewModel = kidVm,
+                    sessionManager = session,
+                    onBack = {}
+                )
+            } else if (showResult) {
                 QuizAnalyticsScreen(
                     packName = QuizFlowFixtures.QUIZ,
                     kidName = QuizFlowFixtures.KID,
@@ -248,6 +260,33 @@ class MobileQuizScenario(private val compose: ComposeTestRule) {
         compose.onNodeWithText("Total Attempts: 1").assertIsDisplayed()
     }
 
+    /** FEAT-1798759301001: opens Result Details for the result the TV returned. */
+    fun openResultDetailsForSameChild(liveFromTv: Boolean) {
+        val saved = runBlocking { db.quizResultDao().getAllResults().first() }.single()
+        assertEquals(QuizFlowFixtures.KID, saved.childName)
+        if (liveFromTv) {
+            assertEquals(emptyList<com.kaushalya.interrupter.data.MissedQuestion>(),
+                MissedQuestionsStorage.decodeStored(saved.missedQuestionsJson))
+            assertEquals("[]", saved.missedQuestionsJson)
+        }
+        compose.runOnUiThread { showDetails = true }
+        waitFor("Results")
+        val summary = saved.score.toString() + " out of " + saved.totalQuestions
+        waitFor(summary, substring = true)
+        compose.onAllNodes(hasText(summary, substring = true))[0].performClick()
+        waitFor("Result Details")
+        compose.onNodeWithText(QuizFlowFixtures.KID).assertIsDisplayed()
+        if (saved.missedQuestionsJson == "[]") {
+            waitFor("Nothing was missed.", substring = true)
+            compose.onNodeWithText("Nothing was missed. " + QuizFlowFixtures.KID + " answered every question correctly.")
+                .assertIsDisplayed()
+        } else {
+            // The legacy fixture result.json carries no missed-question details.
+            assertNull(saved.missedQuestionsJson)
+            waitFor("aren't available", substring = true)
+        }
+    }
+
     fun close() {
         if (closed) return
         closed = true
@@ -263,7 +302,7 @@ class MobileQuizScenario(private val compose: ComposeTestRule) {
         } finally {
             try {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-                    .runOnMainSync { store.clear() }
+                    .runOnMainSync { store.clear(); detailStore.clear() }
             } finally {
                 if (started) {
                     runBlocking {

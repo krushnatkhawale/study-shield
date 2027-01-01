@@ -214,7 +214,12 @@ class StudyRepository private constructor(private val context: Context) {
 
                 if (data != null) {
                     try {
-                        val message = json.decodeFromString<QuizResultMessage>(data)
+                        val message = try {
+                            json.decodeFromString<QuizResultMessage>(data)
+                        } catch (e: Exception) {
+                            // Malformed optional missed-question details must not lose the score.
+                            MissedQuestionsStorage.decodeSummaryWithoutDetails(data) ?: throw e
+                        }
                         val sessionManager = SessionManager(context)
                         runBlocking {
                             val result = QuizResult(
@@ -225,7 +230,8 @@ class StudyRepository private constructor(private val context: Context) {
                                 contentName = message.contentName ?: contentName,
                                 category = message.category ?: category,
                                 completedAt = message.completedAt,
-                                fastAnswerCount = message.fastAnswerCount
+                                fastAnswerCount = message.fastAnswerCount,
+                                missedQuestionsJson = MissedQuestionsStorage.encodeForStorage(message.missedQuestions)
                             )
                             quizResultRepository.saveResult(result)
                         }

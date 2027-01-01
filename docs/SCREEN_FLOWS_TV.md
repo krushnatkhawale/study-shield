@@ -74,6 +74,7 @@ Same pipeline as MCQ but text-entry answers → Quiz Results.
 - Parent-chosen greeting language (from mobile per-kid config → `GREETING_LANGUAGE`) drives both the
   on-screen message and TTS speech; falls back to English.
 - Spoken greeting + result sent to mobile (`mobileIp:RESULT_CALLBACK_PORT`) immediately.
+- The result (`QuizResultMessage`) carries `kidName` and, since FEAT-1798759301001, an optional `missedQuestions` list with only the questions the child got wrong (question number, question text, the child's answer, the correct answer; at most 20 entries, shortened text, at most 32 KiB). A perfect score sends an empty list. The TV keeps this list in memory only and never shows, speaks, logs, or stores it; the completion screen is unchanged.
 - Code-drawn animated mascot (`LiveMascot`): blinking/tracking eyes, waving hand, gentle bounce.
 - **No buttons** — auto-closes to IDLE after 4 seconds.
 

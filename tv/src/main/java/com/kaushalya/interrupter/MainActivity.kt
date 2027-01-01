@@ -742,6 +742,8 @@ fun QuizSession(
     // Per-question timing so we can detect "too fast" answers without showing the kid anything.
     var questionShownAt by remember(questions) { mutableLongStateOf(0L) }
     var fastAnswerCount by remember(questions) { mutableIntStateOf(0) }
+    // Missed questions, kept in memory only and sent to the parent's phone with the result.
+    val missedQuestions = remember(questions) { mutableStateListOf<MissedQuestion>() }
 
     if (questions.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -759,7 +761,7 @@ fun QuizSession(
             }
         }
     } else if (completed) {
-        QuizResultsScreen(score, questions.size, contentName, category, mobileIp, resultCallbackPort, fastAnswerCount, kidName, greetingLanguage, textToSpeech, avatarId, onExit)
+        QuizResultsScreen(score, questions.size, contentName, category, mobileIp, resultCallbackPort, fastAnswerCount, kidName, greetingLanguage, textToSpeech, avatarId, onExit, missedQuestions = missedQuestions.toList())
     } else if (currentIndex < questions.size) {
         val q = questions[currentIndex]
         val hindiQuiz = remember(questions, category) { isHindiQuiz(questions, category) }
@@ -816,6 +818,11 @@ fun QuizSession(
                     }
                 }
 
+                val recordMiss: (String, String) -> Unit = { childAnswer, correctAnswer ->
+                    missedQuestions.add(
+                        MissedQuestions.entry(currentIndex + 1, q, childAnswer, correctAnswer)
+                    )
+                }
                 val advance: (Boolean) -> Unit = { isCorrect ->
                     val answeredIn = System.currentTimeMillis() - questionShownAt
                     // Quietly record answers given faster than the reading threshold.
@@ -869,7 +876,8 @@ fun QuizSession(
                             description = q.description,
                             onAnswer = advance,
                             onWrongAnswer = onWrong,
-                            readLockMs = readLockMs
+                            readLockMs = readLockMs,
+                            onMissedAnswer = recordMiss
                         )
                     } else {
                         QuizUI(
@@ -879,7 +887,8 @@ fun QuizSession(
                             description = q.description,
                             onAnswer = advance,
                             onWrongAnswer = onWrong,
-                            readLockMs = readLockMs
+                            readLockMs = readLockMs,
+                            onMissedAnswer = recordMiss
                         )
                     }
                 } else {
@@ -889,7 +898,8 @@ fun QuizSession(
                         description = q.description,
                         onAnswer = advance,
                         onWrongAnswer = onWrong,
-                        readLockMs = readLockMs
+                        readLockMs = readLockMs,
+                        onMissedAnswer = recordMiss
                     )
                 }
             }
@@ -1082,7 +1092,7 @@ fun QuestionHeader(question: String, description: String?, maxLines: Int = 3) {
 }
 
 @Composable
-fun QuizUI(question: String, options: List<String>, correctAnswer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null) {
+fun QuizUI(question: String, options: List<String>, correctAnswer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null, onMissedAnswer: ((String, String) -> Unit)? = null) {
     val focusRequester = remember { FocusRequester() }
     // Accept both legacy numeric-index answers ("2") and option-text answers ("Mango")
     val correctIndex = correctAnswer.toIntOrNull()
@@ -1143,11 +1153,18 @@ fun QuizUI(question: String, options: List<String>, correctAnswer: String, onAns
                                 onClick = {
                                     if (lockRemaining > 0) return@Button
                                     val isCorrect = index == correctIndex
+                                    // Capture the chosen and correct option text when the child answers.
+                                    val chosenText = option
+                                    val correctText = options.getOrNull(correctIndex) ?: correctAnswer
                                     if (!isCorrect) {
                                         onWrongAnswer()
                                         scope.launch { repeat(6) { wrongAnswerTrigger++; delay(60) }; wrongAnswerTrigger = 0 }
                                     }
-                                    scope.launch { delay(if (isCorrect) 0 else 350); onAnswer(isCorrect) }
+                                    scope.launch {
+                                        delay(if (isCorrect) 0 else 350)
+                                        if (!isCorrect) onMissedAnswer?.invoke(chosenText, correctText)
+                                        onAnswer(isCorrect)
+                                    }
                                 },
                                 enabled = lockRemaining <= 0,
                                 modifier = Modifier
@@ -1179,7 +1196,7 @@ fun QuizUI(question: String, options: List<String>, correctAnswer: String, onAns
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TrueFalseUI(question: String, options: List<String>, correctAnswer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null) {
+fun TrueFalseUI(question: String, options: List<String>, correctAnswer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null, onMissedAnswer: ((String, String) -> Unit)? = null) {
     val focusRequester = remember { FocusRequester() }
     var wrongAnswerTrigger by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -1222,11 +1239,16 @@ fun TrueFalseUI(question: String, options: List<String>, correctAnswer: String, 
                         onClick = {
                             if (lockRemaining > 0) return@Button
                             val isCorrect = option.equals(correctAnswer, ignoreCase = true)
+                            val chosenText = option
                             if (!isCorrect) {
                                 onWrongAnswer()
                                 scope.launch { repeat(6) { wrongAnswerTrigger++; delay(60) }; wrongAnswerTrigger = 0 }
                             }
-                            scope.launch { delay(if (isCorrect) 0 else 350); onAnswer(isCorrect) }
+                            scope.launch {
+                                delay(if (isCorrect) 0 else 350)
+                                if (!isCorrect) onMissedAnswer?.invoke(chosenText, correctAnswer)
+                                onAnswer(isCorrect)
+                            }
                         },
                         enabled = lockRemaining <= 0,
                         modifier = Modifier
@@ -1258,7 +1280,7 @@ fun TrueFalseUI(question: String, options: List<String>, correctAnswer: String, 
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun FitbUI(question: String, answer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null) {
+fun FitbUI(question: String, answer: String, onAnswer: (Boolean) -> Unit, onWrongAnswer: () -> Unit, readLockMs: Long = 0L, description: String? = null, onMissedAnswer: ((String, String) -> Unit)? = null) {
     val characters = ('A'..'Z').toList() + ('0'..'9').toList()
     val focusRequester = remember { FocusRequester() }
     var currentInput by remember { mutableStateOf("") }
@@ -1316,8 +1338,14 @@ fun FitbUI(question: String, answer: String, onAnswer: (Boolean) -> Unit, onWron
                         if (currentInput.equals(answer, ignoreCase = true)) {
                             onAnswer(true)
                         } else if (currentInput.length >= answer.length) {
+                            val submitted = currentInput
                             onWrongAnswer()
-                            scope.launch { repeat(6) { wrongAnswerTrigger++; delay(60) }; wrongAnswerTrigger = 0; onAnswer(false) }
+                            scope.launch {
+                                repeat(6) { wrongAnswerTrigger++; delay(60) }
+                                wrongAnswerTrigger = 0
+                                onMissedAnswer?.invoke(submitted, answer)
+                                onAnswer(false)
+                            }
                         }
                     },
                     enabled = lockRemaining <= 0,
@@ -1388,7 +1416,7 @@ fun CelebrationOverlay(onStart: () -> Unit, onFinished: () -> Unit) {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun QuizResultsScreen(score: Int, total: Int, contentName: String?, category: String?, mobileIp: String?, callbackPort: Int, fastAnswerCount: Int = 0, kidName: String? = null, greetingLanguage: String = "en", textToSpeech: TextToSpeech? = null, avatarId: String = "hero", onExit: () -> Unit) {
+fun QuizResultsScreen(score: Int, total: Int, contentName: String?, category: String?, mobileIp: String?, callbackPort: Int, fastAnswerCount: Int = 0, kidName: String? = null, greetingLanguage: String = "en", textToSpeech: TextToSpeech? = null, avatarId: String = "hero", onExit: () -> Unit, missedQuestions: List<MissedQuestion>? = null) {
     val percentage = if (total > 0) (score * 100 / total) else 0
     val isGoodScore = percentage >= 50
 
@@ -1412,7 +1440,8 @@ fun QuizResultsScreen(score: Int, total: Int, contentName: String?, category: St
                             timeSpentSeconds = 0,
                             completedAt = System.currentTimeMillis(),
                             fastAnswerCount = fastAnswerCount,
-                            kidName = kidName
+                            kidName = kidName,
+                            missedQuestions = missedQuestions?.let { MissedQuestions.limit(it) }
                         )
                         val socket = java.net.Socket(mobileIp, callbackPort)
                         val out = java.io.PrintWriter(socket.getOutputStream(), true)

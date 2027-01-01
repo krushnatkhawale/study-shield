@@ -162,6 +162,12 @@ elif cmd[0] == "shell":
                     shutil.copytree(source, dest, dirs_exist_ok=True)
                     (dest / "command.json").write_text(command)
                     (dest / "result.json").write_text(result)
+                elif app == "mobile" and test.endswith("#resultDetailsShowsMissedQuestionsAndUnavailableLegacyResult"):
+                    src = fixtures / "evidence" / app / "missed-questions-mobile"
+                    shutil.copytree(src, dev / "evidence" / "missed-questions-mobile", dirs_exist_ok=True)
+                elif app == "tv" and test.endswith("#childMissesFirstQuestionWithDpadAndTvShowsNoMissedList"):
+                    src = fixtures / "evidence" / app / "missed-questions-tv"
+                    shutil.copytree(src, dev / "evidence" / "missed-questions-tv", dirs_exist_ok=True)
                 elif app == "mobile" and test.endswith("#unreachableTvShowsErrorAndSavesNoResult"):
                     src = fixtures / "evidence" / app / "quiz-setup-tv-unreachable"
                     shutil.copytree(src, dev / "evidence" / "quiz-setup-tv-unreachable", dirs_exist_ok=True)

@@ -191,4 +191,14 @@
 
     <!-- SS-EXP-08: One-tap play again -->
     <string name="play_again_for">Play again for %1$s</string>
+    <!-- FEAT-1798759301001: missed questions on Result Details -->
+    <string name="missed_questions_heading">Questions to practise.</string>
+    <string name="missed_questions_one">%1$s missed 1 question.</string>
+    <string name="missed_questions_many">%1$s missed %2$d questions.</string>
+    <string name="missed_question_number">Question %1$d</string>
+    <string name="missed_question_child_answer">%1$s\'s answer: %2$s</string>
+    <string name="missed_question_correct_answer">Correct answer: %1$s</string>
+    <string name="missed_questions_partial">Showing %1$d of %2$d missed questions.</string>
+    <string name="missed_questions_none">Nothing was missed. %1$s answered every question correctly.</string>
+    <string name="missed_questions_unavailable">Details of missed questions aren\'t available for this result.</string>
 </resources>

@@ -73,10 +73,30 @@ class TvQuizSupport(input: String = QuizFlowFixtures.read("command.json")) {
         val expected = json.decodeFromString<QuizResultMessage>(QuizFlowFixtures.read("result.json"))
         assertEquals(QuizFlowFixtures.KID, message.kidName)
         assertEquals(command.kidName, message.kidName)
+        // The updated TV reports a perfect quiz as an empty missed list; result.json stays the
+        // legacy fixture without that field.
+        assertEquals(emptyList<com.kaushalya.interrupter.MissedQuestion>(), message.missedQuestions)
         assertEquals(
             expected.copy(completedAt = 0, fastAnswerCount = 0),
-            message.copy(completedAt = 0, fastAnswerCount = 0)
+            message.copy(completedAt = 0, fastAnswerCount = 0, missedQuestions = null)
         )
+        return raw
+    }
+
+    /** FEAT-1798759301001: the result after missing only the first question with [wrongAnswer]. */
+    fun awaitMissedResult(wrongAnswer: String): String {
+        val raw = result.get(10, TimeUnit.SECONDS)
+        val message = json.decodeFromString<QuizResultMessage>(raw)
+        assertEquals(1, message.score)
+        assertEquals(2, message.totalQuestions)
+        assertEquals(QuizFlowFixtures.KID, message.kidName)
+        assertEquals(command.kidName, message.kidName)
+        val missed = checkNotNull(message.missedQuestions) { "Updated TV must send missed questions" }
+        assertEquals(1, missed.size)
+        assertEquals(1, missed.single().questionNumber)
+        assertEquals(command.questions!!.first().question, missed.single().question)
+        assertEquals(wrongAnswer, missed.single().childAnswer)
+        assertEquals(command.questions!!.first().answer, missed.single().correctAnswer)
         return raw
     }
 

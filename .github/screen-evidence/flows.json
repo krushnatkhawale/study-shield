@@ -1,7 +1,9 @@
 {
   "selected": [
     "quiz-send-play-return",
-    "quiz-setup-tv-unreachable"
+    "quiz-setup-tv-unreachable",
+    "missed-questions-mobile",
+    "missed-questions-tv"
   ],
   "flows": {
     "quiz-send-play-return": {
@@ -14,7 +16,8 @@
           "screenshots": [
             "before-select",
             "quiz-sent",
-            "result-received"
+            "result-received",
+            "result-detail-perfect"
           ]
         },
         "tv": {
@@ -36,6 +39,31 @@
           "screenshots": [
             "before-select",
             "unreachable-error"
+          ]
+        }
+      }
+    },
+    "missed-questions-mobile": {
+      "description": "Parent opens Result Details for a result with missed questions, then for a legacy result without details.",
+      "apps": {
+        "mobile": {
+          "testClass": "com.kaushalya.interrupter.evidence.MissedQuestionsEvidenceTest",
+          "testMethod": "resultDetailsShowsMissedQuestionsAndUnavailableLegacyResult",
+          "screenshots": [
+            "result-detail-missed",
+            "result-detail-unavailable"
+          ]
+        }
+      }
+    },
+    "missed-questions-tv": {
+      "description": "Child misses the first question on the TV with the remote; the completion screen shows only the score.",
+      "apps": {
+        "tv": {
+          "testClass": "com.kaushalya.interrupter.evidence.TvMissedQuestionsEvidenceTest",
+          "testMethod": "childMissesFirstQuestionWithDpadAndTvShowsNoMissedList",
+          "screenshots": [
+            "quiz-completed-with-missed"
           ]
         }
       }

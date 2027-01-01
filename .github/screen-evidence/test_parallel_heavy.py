@@ -99,13 +99,28 @@ class ParallelHeavyTest(unittest.TestCase):
         self.assertGreater(count, 0)
         return count
 
+
+    def expected_tv_test_count(self):
+        # Count directly from the copied TV test sources, independently of the gate's discovery.
+        count = 0
+        for directory in (self.root / "tv/src/androidTest", self.root / "tv/src/sharedTest",
+                          self.root / "test-fixtures/shared-instrumented"):
+            for path in directory.rglob("*"):
+                if path.suffix in (".kt", ".java"):
+                    count += sum(
+                        1 for line in path.read_text(encoding="utf-8").splitlines()
+                        if line.strip().startswith(("@Test", "@org.junit.Test"))
+                    )
+        self.assertGreater(count, 0)
+        return count
+
     def test_live_exchange_runs_all_tests_on_separate_emulators(self):
         code, reported, data = self.run_gate()
         self.assertEqual((0, 0), (code, reported), self.logs.getvalue() + str(data))
         mobile = se.read_tests(self.parallel_out / "mobile/test-results")
         tv = se.read_tests(self.parallel_out / "tv/test-results")
         self.assertEqual(self.expected_mobile_test_count(), len(mobile))
-        self.assertEqual(1, len(tv))
+        self.assertEqual(self.expected_tv_test_count(), len(tv))
         self.assertEqual({"passed"}, set(mobile.values()) | set(tv.values()))
         for app, serial in (("mobile", "emulator-5554"), ("tv", "emulator-5556")):
             apk = Path((self.adb_state / app / "apk").read_text())
@@ -117,7 +132,9 @@ class ParallelHeavyTest(unittest.TestCase):
             self.assertEqual("-s", call[0], call)
             self.assertIn(call[1], ("emulator-5554", "emulator-5556"))
         gradle = [json.loads(line) for line in (self.adb_state / "gradle-calls.jsonl").read_text().splitlines()]
-        self.assertEqual(3, len(gradle))
+        # Build, cross-app phase, then one remaining phase each for mobile and TV.
+        self.assertEqual(4, len(gradle))
+        self.assertEqual(2, sum(1 for c in gradle if c["app"] == "tv"))
         self.assertEqual({"mobile", "tv"}, {c["app"] for c in gradle})
         for call in gradle:
             self.assertEqual(ph.DEVICES[call["app"]]["serial"], call["serial"])
@@ -138,9 +155,16 @@ class ParallelHeavyTest(unittest.TestCase):
         calls = [json.loads(line) for line in (self.adb_state / "calls.jsonl").read_text().splitlines()]
         gradle = [json.loads(line) for line in (self.adb_state / "gradle-calls.jsonl").read_text().splitlines()]
         remaining = [c for c in gradle if "screenEvidenceBridgePort" not in c["options"]]
-        self.assertEqual(1, len(remaining))
-        self.assertNotIn("parentSendsQuizAndReceivesResultForSameChild", remaining[0]["options"]["class"])
-        self.assertIn("unreachableTvShowsErrorAndSavesNoResult", remaining[0]["options"]["class"])
+        # Remaining phases: the mobile tests outside the cross-app flow, and the TV tests outside it.
+        self.assertEqual({"mobile", "tv"}, {c["app"] for c in remaining})
+        self.assertEqual(2, len(remaining))
+        mobile_remaining = [c for c in remaining if c["app"] == "mobile"][0]["options"]["class"]
+        tv_remaining = [c for c in remaining if c["app"] == "tv"][0]["options"]["class"]
+        self.assertNotIn("parentSendsQuizAndReceivesResultForSameChild", mobile_remaining)
+        self.assertIn("unreachableTvShowsErrorAndSavesNoResult", mobile_remaining)
+        self.assertIn("resultDetailsShowsMissedQuestionsAndUnavailableLegacyResult", mobile_remaining)
+        self.assertNotIn("childPlaysQuizWithDpadAndReturnsResult", tv_remaining)
+        self.assertIn("childMissesFirstQuestionWithDpadAndTvShowsNoMissedList", tv_remaining)
 
     def test_missing_tv_result_fails_without_fallback(self):
         self.assert_exchange_failed("missing-result")

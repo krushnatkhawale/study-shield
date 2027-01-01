@@ -43,6 +43,18 @@ data class InterruptionCommand(
     val sentAt: Long? = null
 )
 
+/**
+ * FEAT-1798759301001: one question the child answered wrong, as the parent reads it.
+ * [questionNumber] is the 1-based position in the quiz.
+ */
+@Serializable
+data class MissedQuestion(
+    val questionNumber: Int,
+    val question: String,
+    val childAnswer: String,
+    val correctAnswer: String
+)
+
 @Serializable
 data class QuizResultMessage(
     val score: Int,
@@ -53,8 +65,11 @@ data class QuizResultMessage(
     val completedAt: Long = System.currentTimeMillis(),
     val fastAnswerCount: Int = 0,
     // Echo back which kid the quiz was for so the mobile stores it under the right profile.
-    val kidName: String? = null
+    val kidName: String? = null,
+    // Missed questions only. null/absent = details unavailable (older TV); [] = none missed.
+    val missedQuestions: List<MissedQuestion>? = null
 )
+
 
 /** Reply to a `TTS_CAP_CHECK` probe: the engine's speakable locale tags on this TV. */
 @Serializable
