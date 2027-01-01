@@ -98,8 +98,9 @@ class MissedQuestionsDetailScenario(private val compose: ComposeContentTestRule)
     fun back() {
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
             .runOnMainSync { store.let { } }
-        compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Back"))[0].performClick()
-        waitFor("Results")
+        closeResultDetails(compose)
+        // Confirm the list is back, not only that the detail title is gone.
+        waitFor("out of")
     }
 
     fun assertDisplayed(text: String) {

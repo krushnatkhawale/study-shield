@@ -139,10 +139,7 @@ class MissedQuestionsEvidenceScenario(private val compose: ComposeContentTestRul
     }
 
     fun backToList() {
-        compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Back"))[0].performClick()
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasText("Result Details")).fetchSemanticsNodes().isEmpty()
-        }
+        closeResultDetails(compose)
     }
 
     fun assertShown(text: String) {

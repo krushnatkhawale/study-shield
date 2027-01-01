@@ -272,18 +272,18 @@ class MobileQuizScenario(private val compose: ComposeTestRule) {
         compose.runOnUiThread { showDetails = true }
         waitFor("Results")
         val summary = saved.score.toString() + " out of " + saved.totalQuestions
-        waitFor(summary)
+        waitFor(summary, substring = true)
         compose.onAllNodes(hasText(summary, substring = true))[0].performClick()
         waitFor("Result Details")
         compose.onNodeWithText(QuizFlowFixtures.KID).assertIsDisplayed()
         if (saved.missedQuestionsJson == "[]") {
-            waitFor("Nothing was missed.")
+            waitFor("Nothing was missed.", substring = true)
             compose.onNodeWithText("Nothing was missed. " + QuizFlowFixtures.KID + " answered every question correctly.")
                 .assertIsDisplayed()
         } else {
             // The legacy fixture result.json carries no missed-question details.
             assertNull(saved.missedQuestionsJson)
-            waitFor("aren't available")
+            waitFor("aren't available", substring = true)
         }
     }
 

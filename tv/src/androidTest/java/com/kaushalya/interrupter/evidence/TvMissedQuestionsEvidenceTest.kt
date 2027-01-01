@@ -164,7 +164,16 @@ class TvMissedQuestionsEvidenceTest {
                     lastCheck = now
                     if (dismissDialogIfPresent()) recovered = true
                 }
-                condition()
+                try {
+                    condition()
+                } catch (e: IllegalStateException) {
+                    if (e.message?.startsWith("No compose hierarchies found in the app") != true) throw e
+                    SystemUiReadiness.dismissSystemUiDialog()
+                    // Same recovery as waitFor: a missing hierarchy is not a failed focus check.
+                    // If Android left the launcher in front, restore the existing TV task.
+                    restoreTvTaskIfPresent(context, "TvMissedQuestionsEvidenceTest")
+                    false
+                }
             }
         }
         try {
