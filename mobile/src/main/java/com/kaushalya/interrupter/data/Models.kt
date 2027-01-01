@@ -58,7 +58,10 @@ data class InterruptionCommand(
     val avatarId: String? = null,
     // Wall-clock ms when the command was (re)sent. Stamped in sendCommand so the TV can
     // drop stale replays/residue (e.g. a 10-min-old quiz retriggered from a persisted lock).
-    val sentAt: Long? = null
+    val sentAt: Long? = null,
+    // FEAT-1798759301002: port on the mobile where it accepts results the TV held.
+    // Null = phone cannot take held results.
+    val heldResultPort: Int? = null
 )
 
 /** Per-kid quiz presentation configuration, persisted per kid and pushed to the TV on session start. */

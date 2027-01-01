@@ -40,7 +40,10 @@ data class InterruptionCommand(
     val avatarId: String? = null,
     // Wall-clock ms when the mobile (re)sent this command. Null = legacy sender, accept.
     // The TV drops block/quiz commands older than STALE_COMMAND_MAX_AGE_MS (residue guard).
-    val sentAt: Long? = null
+    val sentAt: Long? = null,
+    // FEAT-1798759301002: port on the mobile where it accepts results the TV held.
+    // Null = phone cannot take held results.
+    val heldResultPort: Int? = null
 )
 
 /**

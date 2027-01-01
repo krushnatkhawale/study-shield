@@ -41,6 +41,23 @@ interface QuizResultDao {
     @Query("SELECT * FROM quiz_results WHERE childName = :childName ORDER BY completedAt DESC")
     fun getResultsByChild(childName: String): Flow<List<QuizResult>>
 
+    /**
+     * FEAT-1798759301002: rows equal to a held result the TV delivered again. completedAt is set
+     * once on the TV and kept in the stored JSON, so a resend matches.
+     */
+    @Query(
+        "SELECT COUNT(*) FROM quiz_results WHERE completedAt = :completedAt AND childName = :childName " +
+            "AND ((contentName IS NULL AND :contentName IS NULL) OR contentName = :contentName) " +
+            "AND score = :score AND totalQuestions = :totalQuestions"
+    )
+    suspend fun countMatchingResults(
+        completedAt: Long,
+        childName: String,
+        contentName: String?,
+        score: Int,
+        totalQuestions: Int
+    ): Int
+
     @Query("DELETE FROM quiz_results")
     suspend fun deleteAll()
 }
